@@ -508,6 +508,35 @@ fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
 }
 
 #[test]
+fn a_path_capture_supersedes_a_shared_query_only_on_its_route() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+  extension "/extensions/:tld"
+component App:
+  view:
+    column:
+      text searchParam(top(nav), "tld")
+      text searchParam(top(nav), "sort")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    for url in [
+        "/",
+        "/?tld=org",
+        "/extensions/com",
+        "/extensions/com?sort=name",
+    ] {
+        assert_eq!(address(&plan, url).unwrap(), url);
+    }
+    let duplicate = "/extensions/com?tld=org";
+    let refusal = exact_core_route::canonical_url(&compiled, Some(duplicate)).unwrap_err();
+    assert_eq!(refusal.reason, exact_location::Reason::Duplicate);
+    assert_eq!(address(&plan, duplicate).unwrap_err(), refusal.to_string());
+}
+
+#[test]
 fn search_param_lowering_preserves_embedded_question_and_equals() {
     let source = "routes nav\n  home \"/\"\ncomponent App\n  view\n    text searchParam(top(nav), \"next\")\n";
     let compiled = contract::compile(source).unwrap();

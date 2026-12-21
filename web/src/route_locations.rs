@@ -8,6 +8,11 @@ pub(crate) struct LocationParams<'a> {
 
 pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
     use exact_location::{Kind, Param};
+    let text = |name, required| Param {
+        name,
+        kind: Kind::Text,
+        required,
+    };
     let mut tabs = Vec::new();
     let rows = plan
         .routes
@@ -17,26 +22,20 @@ pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
             if r.tab && !r.notfound && !pattern.contains(':') {
                 tabs.push(plan.str(r.name));
             }
-            let path_params: Vec<&str> = pattern
+            let mut params: Vec<_> = pattern
                 .split('/')
                 .filter_map(|s| s.strip_prefix(':'))
+                .map(|name| text(name, true))
                 .collect();
-            path_params
-                .iter()
-                .map(|&n| (n, true))
-                .chain(
-                    plan.query_params
-                        .iter()
-                        .map(|q| plan.str(q.name))
-                        .filter(|name| !path_params.contains(name))
-                        .map(|name| (name, false)),
-                )
-                .map(|(name, required)| Param {
-                    name,
-                    kind: Kind::Text,
-                    required,
-                })
-                .collect()
+            let captures = params.len();
+            params.reserve(plan.query_params.len());
+            for query in &plan.query_params {
+                let name = plan.str(query.name);
+                if !params[..captures].iter().any(|p| p.name == name) {
+                    params.push(text(name, false));
+                }
+            }
+            params
         })
         .collect();
     LocationParams { rows, tabs }
