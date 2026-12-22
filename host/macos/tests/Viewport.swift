@@ -118,8 +118,7 @@ MainActor.assumeIsolated {
     embedded.additionalSafeAreaInsets = NSEdgeInsets(top: 6, left: 7, bottom: 8, right: 9)
     let style = container.styleMask
     func checkContainer() {
-      guard container.styleMask == style, container.titlebarAppearsTransparent == fullSize,
-        embedded.fitChanges == 0
+      guard container.styleMask == style, container.titlebarAppearsTransparent == fullSize
       else {
         fputs("embedded fit changed the window chrome\n", stderr)
         exit(2)
@@ -131,13 +130,16 @@ MainActor.assumeIsolated {
     embedded.needsLayout = true
     embedded.layoutSubtreeIfNeeded()
     checkContainer()
+    precondition(embedded.fitChanges == 1 && embedded.viewport.cover)
     embedded.verify(1)
     embedded.cover = false
     embedded.viewport.applied(embedded, embedded.raw, Revision(removals: [.init()]))
     checkContainer()
+    precondition(embedded.fitChanges == 2 && !embedded.viewport.cover)
     embedded.cover = true
     embedded.viewport.applied(embedded, embedded.raw, Revision(viewports: [1]))
     checkContainer()
+    precondition(embedded.fitChanges == 3 && embedded.viewport.cover)
     embedded.verify(1)
     let first = embedded.safeAreaInsets.top
     container.toolbar = NSToolbar(identifier: "embedded")

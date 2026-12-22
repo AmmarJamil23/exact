@@ -41,10 +41,26 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
     let fd = rustix::fs::memfd_create("keymap", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
     let mut file = std::fs::File::from(fd);
     let source = br#"xkb_keymap {
-        xkb_keycodes "keys" { minimum=8; maximum=255; <AC01>=38; };
+        xkb_keycodes "keys" {
+            minimum=8; maximum=255; <AC01>=38;
+            <AC02>=39; <AC03>=40; <AC04>=41; <AC05>=42; <AC06>=43;
+            <AC07>=44; <AC08>=45; <AC09>=46; <AC10>=47; <AC11>=48;
+        };
         xkb_types "types" { type "ONE_LEVEL" { modifiers=none; map[None]=Level1; }; };
         xkb_compatibility "compat" {};
-        xkb_symbols "custom" { key <AC01> { [ z ] }; };
+        xkb_symbols "custom" {
+            key <AC01> { [ z ] };
+            key <AC02> { [ KP_Home ] };
+            key <AC03> { [ KP_Left ] };
+            key <AC04> { [ KP_Up ] };
+            key <AC05> { [ KP_Right ] };
+            key <AC06> { [ KP_Down ] };
+            key <AC07> { [ KP_Prior ] };
+            key <AC08> { [ KP_Next ] };
+            key <AC09> { [ KP_End ] };
+            key <AC10> { [ KP_Delete ] };
+            key <AC11> { [ KP_7 ] };
+        };
     };"#;
     file.write_all(source).unwrap();
     file.write_all(&[0]).unwrap();
@@ -55,6 +71,12 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         assert!(read(size - 1).is_none());
         let map = read(size).unwrap();
         assert_eq!(map.translate(30).text, Some('z'));
+        // These keypad symbols come from the letter row, not physical keypad codes.
+        for (code, symbol) in (31..=38).zip(0xff50..=0xff57) {
+            assert_eq!(map.translate(code).symbol, symbol);
+        }
+        assert_eq!(map.translate(39).symbol, 0xffff);
+        assert_eq!(map.translate(40).text, Some('7'));
         #[cfg(feature = "wayland-fields")]
         {
             let mut map = map;

@@ -29,20 +29,24 @@ fn passageStart(prefix: string, at: number) -> string:
 fn passage(body: string, at: number) -> string:
   (passageStart(body.slice(max(0, at - 13), at).split("\n").at(-1) ?? "", at) + (body.slice(at, at + 96).split("\n").at(0) ?? "")).trim()
 
+fn filtered(items: Message[], onlyReplies: bool, onlyImages: bool) -> Message[] =
+  !onlyReplies && !onlyImages ? items : items.filter(m => (!onlyReplies || m.author == "Assistant") && (!onlyImages || m.images.length > 0))
+
 component Chat:
   state cursor = 0
   state hit = 0
   state reading = false
   state query = ""
   state replies = false
+  state withImages = false
   state returnTo = 0
   state picture = 0
   resource input = conversationText() as shape string
   resource thread = history(input) when !pending(input) && !failed(input) as shape History else empty()
   derive needle = query.toLowerCase()
-  derive matches = needle == "" ? thread.messages : thread.messages.filter(m => m.body.toLowerCase().includes(needle))
-  derive answers = matches.filter(m => m.author == "Assistant")
-  derive results = replies ? answers : matches
+  derive hasImages = thread.messages.some(m => m.images.length > 0)
+  derive searched = needle == "" ? thread.messages : thread.messages.filter(m => m.body.toLowerCase().includes(needle))
+  derive results = filtered(searched, replies, withImages)
   derive inContext = returnTo > 0
   derive messages = inContext ? thread.messages : results
   derive chosen = messageAt(messages, cursor)
@@ -101,11 +105,13 @@ component Chat:
       returnTo = cursor + 1
       cursor = number - 1
     focus("detail")
-  action toggle:
+  action filterResults(onlyReplies: bool, onlyImages: bool):
+    let next = filtered(searched, onlyReplies, onlyImages)
+    scrollIntoView("timeline", messageAt(next, 0).number, block="start")
     hit = 0
     picture = 0
-    scrollIntoView("timeline", messageAt(replies ? matches : answers, 0).number, block="start")
-    replies = !replies
+    withImages = onlyImages
+    replies = onlyReplies
     cursor = 0
   action selectMessage(index: number):
     if !inContext:
@@ -179,17 +185,19 @@ component Chat:
         text "Chat history" font-size=22 font-weight=700 color="light-dark(#202342, #eeedff)" flex=1
         if reading:
           button "Back to message" press=details(cursor) aria-keyshortcuts="Escape" testId="back" width=150 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
-        elif !replies && query == "" && messages.length > 1:
+        elif !replies && !withImages && query == "" && messages.length > 1:
           button "Read thread" press=readThread aria-keyshortcuts="Control+R" testId="read" width=110 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #bfb8ff)" color="light-dark(#ffffff, #282455)" border-radius=6
           button "Latest" press=latest aria-keyshortcuts="End" testId="latest" width=80 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
-        if results.length > 0 && (replies || query != ""):
+        if results.length > 0 && (replies || withImages || query != ""):
           button (inContext ? "Back to results" : "Show in chat") press=showContext aria-keyshortcuts="Control+Enter" testId="context" width=136 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #bfb8ff)" color="light-dark(#ffffff, #282455)" border-radius=6
         if !reading && !inContext && thread.messages.length > 0:
-          button (replies ? "All messages" : "Replies only") press=toggle aria-keyshortcuts="F5" testId="toggle" width=120 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
+          button (replies ? "All messages" : "Replies only") press=filterResults(!replies, withImages) aria-keyshortcuts="F5" testId="toggle" width=120 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
       row height=34 gap=12 align-items="center" flex-shrink=0:
         input value=query input=search submit=nextHit inputmode="search" placeholder="Search messages" aria-label="Search messages" maxlength=256 height=34 flex=1 min-width=0 testId="search"
+        if hasImages:
+          button (withImages ? "✓ With images" : "With images") aria-label="With images" aria-pressed=withImages press=filterResults(replies, !withImages) disabled=(reading || inContext) testId="images" width=126 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 border-radius=6 color=(withImages ? "light-dark(#ffffff, #201c48)" : "light-dark(#4741a9, #d9d6ff)") background-color=(withImages ? "light-dark(#514ab7, #c4bffe)" : "light-dark(#e4e3fb, #3d3965)")
         row width=116 height=34 align-items="center" justify-content="flex-end" flex-shrink=0:
-          text (inContext ? "In context" : query == "" ? "Ctrl+F" : messages.length == 1 ? "1 message" : `${messages.length} messages`) font-size=14 font-weight=600 color="light-dark(#4741a9, #cec7ff)" testId="matches"
+          text (inContext ? "In context" : query == "" && !withImages ? "Ctrl+F" : messages.length == 1 ? "1 message" : `${messages.length} messages`) font-size=14 font-weight=600 color="light-dark(#4741a9, #cec7ff)" testId="matches"
       if failed(input) || failed(thread):
         text "Could not load this conversation." testId="failed" color="light-dark(#922c19, #ffb7ac)"
         button "Try again" press=retry testId="retry" width=108 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #bfb8ff)" color="light-dark(#ffffff, #282455)" border-radius=6
@@ -201,7 +209,7 @@ component Chat:
             text thread.error testId="error" color="light-dark(#922c19, #ffb7ac)"
           else:
             if messages.length == 0:
-              text (query == "" ? "No assistant replies in this conversation." : (replies ? "No replies match. Try All messages." : "No messages match. Try another search.")) testId="empty-search" color="light-dark(#454960, #c5c9df)"
+              text (withImages ? "No matches with images. Clear the image filter to include text messages." : query == "" ? "No assistant replies in this conversation." : (replies ? "No replies match. Try All messages." : "No messages match. Try another search.")) testId="empty-search" color="light-dark(#454960, #c5c9df)"
             elif reading:
               list id="thread" listStyle="none" tabindex=0 aria-label="Conversation" virtualized=true estimated-item-height=104 flex=1 min-height=0 width="100%" testId="thread":
                 for item, i in messages key=item.number:

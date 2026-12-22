@@ -1152,19 +1152,20 @@ extension SessionView {
       let clampInfo = snapshotTextStyleExtra(ts ?? .init())
       let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
       let ink = snapshot.textInk(id, link: linkText != nil)
-      let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       let rawText = snapshot.text(id)
       let runs =
         linkText != nil && rawText.isEmpty
         ? MacInlineRuns() : MacInlineRuns(self, snapshot, id, rawText, &fonts)
       textView.axHidden = linkText != nil || axHidden
+      textView.applyTextBox(ts)
       textView.configure(
         text: rawText, font: font,
         lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil,
         alignment: macTextAlignment(ts),
         decoration: clampInfo.decoration, spacing: clampInfo.spacing,
-        lineHeight: clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil,
-        clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace,
+        lineHeight: clampInfo.line_height_set != 0 ? CGFloat(clampInfo.line_height) : nil,
+        clamp: Int(clampInfo.clamp), ellipsis: clampInfo.overflow == 1,
+        whitespace: clampInfo.whitespace,
         paint: snapshot.row(id, .paint), runs: runs, insets: macFieldInsets(snapshot, id))
       guard let linkText else {
         textView.syncMacIdentifier(identifier ?? "")

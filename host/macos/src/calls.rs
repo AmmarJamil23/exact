@@ -1,5 +1,5 @@
 //! Ordinary app calls are owned by one per-session worker (LLP 1252).
-use crate::links::bindings;
+use crate::links::{bindings, hooks};
 use crate::MacosAppConfig;
 use exact_apple_tool::{build::mac_store::Package, reject_if, swift_sources};
 use exact_js_ts_build::calls;
@@ -94,31 +94,34 @@ pub(crate) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
-    let discard = selected
-        .archive_plan
-        .mac_store_sources
-        .iter()
-        .any(|name| name == "discardDraft");
-    if selected.worker_engine {
-        header.push_str("bool exact_worker_settled(void *, bool);\n");
-    }
-    swift_sources!(swift; selected.worker_engine => [r#"@MainActor func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool {
-  guard let session = host.session else { return false }
-  return exact_worker_settled(session, includingModules)
-}
-"#] else "@inline(__always) func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }\n");
-    let store = selected.archive_plan.mac_store.is_some();
+    let archive = &selected.archive_plan;
+    let store = archive.mac_store.is_some();
+    let calls = archive.ibex_carrier || store;
+    let presses = selected.worker_engine && selected.test_identifiers;
     writeln!(swift, "let macOpensStore = {store}").unwrap();
-    let calls = selected.archive_plan.ibex_carrier || store;
-    if calls {
-        header.push_str("bool exact_mac_calls_idle(void *);\n");
+    swift_sources! { header;
+        selected.worker_engine => ["bool exact_worker_settled(void *, bool);\n"];
+        presses => ["uint32_t exact_worker_take_dropped_presses(void *, bool);\n"];
+        calls => [r#"bool exact_mac_calls_idle(void *);
+void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));
+void exact_mac_calls_close(void *);
+"#];
+    }
+    hooks! { swift, selected.worker_engine;
+        @MainActor "macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool" =>
+            "host.session.map { session in exact_worker_settled(session, includingModules) } ?? false", "true";
+    }
+    hooks! { swift, presses;
+        @MainActor "takeDroppedMacPresses(_ host: SessionView, posting: Bool) -> Int" =>
+            "Int(host.session.map { exact_worker_take_dropped_presses($0, posting) } ?? 0)", "0";
     }
     swift_sources!(swift; calls => [r#"@MainActor func macLocalTurnsSettled(_ host: SessionView) -> Bool {
   guard let worker = host.callsStorage as? MacCalls else { return false }
   return macEditsSettled(host) && exact_mac_calls_idle(worker.raw)
 }
 "#] else "@MainActor @inline(__always) func macLocalTurnsSettled(_ host: SessionView) -> Bool { macEditsSettled(host) }\n");
-    if discard {
+    let sources = &archive.mac_store_sources;
+    if sources.iter().any(|s| s == "discardDraft") {
         header.push_str("void exact_mac_calls_discard(void *, void *, void (*)(void *, bool), void (*)(void *));\n");
         swift.push_str(r#"private final class MacDiscardReply: @unchecked Sendable {
   let completion: @MainActor (Bool) -> Void
@@ -157,43 +160,37 @@ pub(crate) fn emit(
     }
     if !calls {
         swift.push_str("@inline(__always) func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool { true }\n");
-        swift_sources!(swift; selected.archive_plan.app_modules => ["@MainActor func pumpMacCalls(_ host: SessionView) { host.pumpAppModules() }\n"]
+        swift_sources!(swift; archive.app_modules => ["@MainActor func pumpMacCalls(_ host: SessionView) { host.pumpAppModules() }\n"]
             else "@inline(__always) func pumpMacCalls(_ host: SessionView) {}\n");
         return;
     }
-    header.push_str(
-        "void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
-         void exact_mac_calls_close(void *);\n",
-    );
     let worker = crate::links::optional(selected.worker_engine, "worker_");
     bindings! { header, swift, "exact_";
         true, "bool", format_args!("{worker}mac_calls_pump"), "void *, void *" => "let pumpMacSessionCalls";
     }
-    swift.push_str(
-        r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
+    swift_sources! { swift;
+        true => [r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
   if host.callsStorage is MacCalls { return true }
-"#,
-    );
-    swift_sources!(swift; selected.archive_plan.ibex_carrier => [r#"  guard let bytes = (NSApp.delegate as? ExactMacAppDelegate)?.macDeliveryIbc else {
+"#];
+        archive.ibex_carrier => [r#"  guard let bytes = (NSApp.delegate as? ExactMacAppDelegate)?.macDeliveryIbc else {
     host.presentRefusal("Missing app.ibc. Rebuild the app with app.ts.")
     return false
   }
-"#] else "  let bytes = Data()\n");
-    swift_sources!(swift; store => [r#"  guard let id = Bundle.main.bundleIdentifier,
+"#] else "  let bytes = Data()\n";
+        store => [r#"  guard let id = Bundle.main.bundleIdentifier,
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
   else { host.presentRefusal("Cannot locate the app's Application Support folder."); return false }
   let library = base.appendingPathComponent(id).appendingPathComponent("library").path
-"#] else "  let library: String? = nil\n");
-    swift.push_str(
-        r#"  return MacCalls.start(host, plan: plan, bytes: bytes, library: library)
+"#] else "  let library: String? = nil\n";
+        true => [r#"  return MacCalls.start(host, plan: plan, bytes: bytes, library: library)
 }
-"#,
-    );
-    swift_sources!(swift; selected.archive_plan.app_modules => [r#"@MainActor func pumpMacCalls(_ host: SessionView) {
+"#];
+        archive.app_modules => [r#"@MainActor func pumpMacCalls(_ host: SessionView) {
   for _ in 0..<2 {
     host.pumpAppModules()
     (host.callsStorage as? MacCalls)?.pump(host)
   }
 }
-"#] else "func pumpMacCalls(_ host: SessionView) { (host.callsStorage as? MacCalls)?.pump(host) }\n");
+"#] else "func pumpMacCalls(_ host: SessionView) { (host.callsStorage as? MacCalls)?.pump(host) }\n";
+    }
 }

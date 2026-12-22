@@ -2,7 +2,7 @@
 //! frames as the window's time passes, as a device's thread does.
 #![allow(dead_code)]
 
-use exact_game_audio::{decode, Mixer, Rendered};
+use exact_game_audio::{decode, Audio, Mixer, Rendered, Samples, Source};
 use exact_game_core::Tick;
 use exact_game_native::{Consumer, Event, Got, Start, Time, World, VIEW};
 use exact_game_native_sound::{Count, Counts, Format, Heard, Recorder, Seed};
@@ -33,6 +33,21 @@ pub fn start() -> Start<Sounding> {
     Start::new(Sounding::identity(), args)
         .seed(exact_game_drift::SEED)
         .producers(<Sounding as WebGame>::producers)
+}
+
+/// The game's one-shots, over continuous voices that are silent: a voice starts
+/// again with each history, so only one-shots can match a recording never split.
+pub fn one_shots() -> Audio {
+    let samples = |wave: Vec<i16>| Source::Samples(Samples::mono(24_000, wave));
+    let ramp = |n: i16, step: i16| samples((1..=n).map(|i| i * step).collect());
+    let mut bank = Audio::new()
+        .bus("effects")
+        .sound("blip", ramp(400, 50))
+        .sound("click", ramp(480, 31));
+    for name in ["bell", "tap", "hum", "buzz", "hiss"] {
+        bank = bank.sound(name, samples(vec![0; 480]));
+    }
+    bank
 }
 
 /// The world, its view attached, shown on a display that executes nothing.

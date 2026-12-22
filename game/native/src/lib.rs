@@ -646,13 +646,8 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             if command.window && !command.offscreen {
                 world.enable_gamepad();
             }
-            if let Some(make) = options.start.consumes() {
-                let reader = world.reader();
-                let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;
-                if let Some(wake) = wake {
-                    consumer.wake_by(wake);
-                }
-                world.consume(reader, consumer);
+            if let Some(attach) = options.start.consumer_setup() {
+                attach(&mut world, Run::Live, wake)?;
             }
             if let (Some(make_surface), Some((slot, notify))) = (options.start.surfaces(), surface)
             {

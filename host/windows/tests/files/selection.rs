@@ -417,6 +417,129 @@ fn seeded_shift_click_extends_from_the_first_filtered_row_even_in_reverse() {
 }
 
 #[test]
+fn seeded_local_button_keys_leave_the_next_arrow_for_its_own_frame() {
+    struct App;
+    impl Calls for App {
+        fn call(&mut self, source: &str, args: &[Value], answer: Answer) {
+            ().call(source, args, answer);
+        }
+    }
+    impl Sources for App {
+        const NAMES: &'static [&'static str] = &[];
+        const ROOT_ARROWS: bool = true;
+        const BUTTON_KEYS: bool = true;
+    }
+    let source = r#"component App:
+  state count = 0
+  action move(step: number, key: string):
+    if key == "ArrowDown":
+      count = count + step
+      preventDefault()
+  action other(step: number, key: string):
+    count = 0
+  view:
+    column keydown=move(1):
+      button "Local" keydown=move(10) testId="local"
+      button "Root" testId="root"
+      text count testId="count"
+"#;
+    let open = |text: &str| {
+        Display::with_calls(contract::compile(text).unwrap(), App, (320, 240), 96, || {})
+    };
+    for invalid in [
+        source.replace("move(10)", "other(10)"),
+        source.replace("button \"Local\"", "box"),
+    ] {
+        assert!(open(&invalid).err().unwrap().contains("permanent root"));
+    }
+    let mut app = open(source).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Input::Expose, show).unwrap();
+    for (target, expected, paired) in [("local", "10", false), ("root", "12", true)] {
+        app.dispatch(Input::Stroke("Tab", Held::default(), false), show)
+            .unwrap();
+        assert_eq!(app.host.focus().unwrap(), app.host.find(target).unwrap());
+        let targets = app.targets();
+        let down = || targets.capture(Input::Stroke("ArrowDown", Held::default(), false));
+        let mut queued = Some(down());
+        let first = app.sample(down(), &mut None, || queued.take()).unwrap();
+        assert_eq!(queued.is_none(), paired);
+        app.deliver(first, show).unwrap();
+        assert_eq!(app.host.text("count").as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn seeded_control_arrows_reveal_a_row_without_changing_the_copied_names() {
+    let names: Vec<_> = (0..PAGE).map(|i| format!("item-{i:03}")).collect();
+    let (_root, mut app, receive, _) = listing(&names);
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    key(&mut app, "ArrowDown", ctrl);
+    key(&mut app, "ArrowDown", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-000");
+    assert_eq!(app.host.focus(), Some(app.host.find("open-2").unwrap()));
+    key(&mut app, " ", ctrl);
+    app.dispatch(Input::Stroke(" ", ctrl, true), |f, _| Ok(f))
+        .unwrap();
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-000\nitem-002");
+    for row in [0, 2] {
+        assert_eq!(app.host.text(&format!("check-{row}")).as_deref(), Some("✓"));
+    }
+    assert!(app.host.find("check-1").is_none());
+    key(&mut app, "ArrowUp", ctrl);
+    key(&mut app, " ", ctrl);
+    key(&mut app, "ArrowDown", ctrl);
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-000\nitem-001");
+    key(&mut app, "End", plain);
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-127");
+    for _ in 0..12 {
+        key(&mut app, "ArrowUp", ctrl);
+    }
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-115\nitem-127");
+    assert_eq!(app.host.focus(), Some(app.host.find("open-115").unwrap()));
+    key(&mut app, "Tab", plain);
+    assert_eq!(app.host.focus(), Some(app.host.find("open-116").unwrap()));
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-115\nitem-116\nitem-127");
+}
+
+#[test]
+fn seeded_control_arrow_reaches_the_selected_neighbour_after_scrolling_away() {
+    let names: Vec<_> = (0..PAGE).map(|i| format!("item-{i:03}")).collect();
+    let (_root, mut app, receive, _) = listing(&names);
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    key(&mut app, "End", Held::default());
+    app.dispatch(Input::Wheel(120, 126, -8000.), |frame, _| Ok(frame))
+        .unwrap();
+    assert!(app.host.find("open-126").is_none());
+    key(&mut app, "ArrowUp", ctrl);
+    assert_eq!(
+        app.host.focus().unwrap(),
+        app.host.find("open-126").unwrap()
+    );
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-126\nitem-127");
+}
+
+#[test]
 fn seeded_ctrl_click_toggles_a_middle_file_without_opening_the_folder() {
     let (root, mut app, receive, wait) = listing(&["b".into(), "c".into(), "d".into()]);
     fs::create_dir(root.path().join("a")).unwrap();

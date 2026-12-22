@@ -72,6 +72,23 @@ fn seeded_selected_note_rejects_changed_replaced_or_missing_files() {
 }
 
 #[test]
+fn seeded_saved_note_shares_initial_text_until_the_first_write() {
+    use std::sync::Arc;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Menu.md");
+    fs::write(&path, "\u{feff}# Tea\r\n🍵").unwrap();
+    let (mut app, mut input) = open(&path).unwrap();
+    let initial = app.stage().unwrap().fields[0].initial.clone();
+    app.edit(input.replace(2..5, "茶").unwrap().unwrap())
+        .unwrap();
+    let before = Arc::strong_count(&initial);
+    app.save_document().unwrap();
+    assert_eq!(Arc::strong_count(&initial) + 1, before);
+    assert_eq!(&*initial, "# Tea\r\n🍵");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}# 茶\r\n🍵");
+}
+
+#[test]
 fn seeded_new_note_publishes_an_empty_file_and_never_adopts_an_existing_one() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("昼食.md");

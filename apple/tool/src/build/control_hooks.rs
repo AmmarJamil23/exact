@@ -79,7 +79,11 @@ impl SwiftHooks {
   "#;
             }
         }
+        let flag =
+            |name, value| format!("@inline(__always) func links{name}() -> Bool {{ {value} }}\n");
         swift_sources! { out;
+            self.file_picker => [&flag("FileCancel", self.file_cancel)];
+            self.slider => [&flag("SliderText", self.slider_text)];
             self.radio_segments && self.scroll_touch => ["extension RadioSegments: SceneTapTarget {}\n"];
             !self.radio_segments => [r#"struct RadioGroups {
   @inline(__always) func dispose() {}
@@ -95,13 +99,6 @@ impl SwiftHooks {
             let _ = writeln!(
                 out,
                 "@MainActor @inline(__always) func resetRecycledSelectHook(_ view: SessionView, _ child: UIView) {{ view.resetRecycledSelect(child) }}\n                 extension SessionView {{ func deliverSelectValue(_ id: UInt32, _ value: String) {{ guard let session, let snapshot, let n = snapshot.node(id), !snapshot.inert(n.node), n.flags & SceneFlag.disabled == 0 else {{ return }}; let target = ExactSceneTarget(revision: snapshot.header.revision, node: n.node, generation: n.generation); {deliver} }} }}"
-            );
-        }
-        if self.file_picker {
-            let _ = writeln!(
-                out,
-                "@inline(__always) func linksFileCancel() -> Bool {{ {} }}",
-                self.file_cancel
             );
         }
         enum Face {
@@ -126,10 +123,7 @@ impl SwiftHooks {
         let mut factories = String::new();
         let mut faces = String::new();
         let mut pickers = Vec::new();
-        for (enabled, kind, class, args, face) in controls {
-            if !enabled {
-                continue;
-            }
+        for (_, kind, class, args, face) in controls.into_iter().filter(|row| row.0) {
             let case = format!("  case SceneKind.{kind}.rawValue:");
             let _ = writeln!(types, "{case} return Scene{class}.self");
             if let Some(args) = args {
@@ -142,19 +136,15 @@ impl SwiftHooks {
   }}"
                 );
             }
-            match face {
+            let call = match face {
                 Picker => {
-                    let _ = writeln!(
-                        faces,
-                        "{case} (view.views[id] as? Scene{class})?.apply(view, id)"
-                    );
                     pickers.push(format!("child is Scene{class}"));
+                    format_args!("(view.views[id] as? Scene{class})?.apply(view, id)")
                 }
-                Control => {
-                    let _ = writeln!(faces, "{case} view.sync{class}Face(id)");
-                }
-                View => {}
-            }
+                Control => format_args!("view.sync{class}Face(id)"),
+                View => continue,
+            };
+            let _ = writeln!(faces, "{case} {call}");
         }
         if self.field {
             types.push_str("  case SceneKind.field.rawValue:\n");

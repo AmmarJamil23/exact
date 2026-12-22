@@ -15,7 +15,7 @@ pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
     package_hybrid_to(Some(stage), app, &stage.join("signed.apk"), None, None)
 }
 
-/// Without a pack, build the host for the checked static plan from this checkout.
+/// Without a pack, build the host for the checked plan from this checkout.
 pub fn package_hybrid_to(
     stage: Option<&Path>,
     app: &Path,
@@ -215,7 +215,7 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
     let placement = src.join("PlacementStub.kt").is_file();
     let commands =
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
-    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt
+    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt TextBoxStubKt
         orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
         ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
         ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
@@ -258,7 +258,7 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path, expected: &HybridExpectation) -> Resu
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
     let Some(stage) = stage else {
-        return exact_core_link::check_android_static_plan(plan);
+        return exact_core_link::check_android_source_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;

@@ -14,6 +14,9 @@ routes nav:
       info "/detail/info" detents="large"
 component App:
   resource chain = exactNativeChain("inspector-probe") as shape Chain
+  state covered = true
+  action cover:
+    covered = !covered
   state rows = range(80)
   action enter:
     nav = push(nav, "/detail")
@@ -24,7 +27,7 @@ component App:
   action zoom(n: number):
     setPageZoom(n)
   view:
-    main navigationKey=`${top(nav).id}` navigationBack="pop" width="100%" height="100%" viewport-fit="cover":
+    main navigationKey=`${top(nav).id}` navigationBack="pop" width="100%" height="100%" viewport-fit=(covered ? "cover" : "auto"):
       for e in stack(nav) key=e.id:
         if e.name == "home":
           column navigationKey=`${e.id}` navigationSplit="split" position="absolute" inset=0:
@@ -47,5 +50,6 @@ component App:
               button "Larger" press=zoom(1.25) testId="larger"
               button "Middle" press=zoom(0.75) testId="middle"
               button "Smaller" press=zoom(0.5) testId="smaller"
+              button "Fit" press=cover testId="cover"
               button "Reset" press=zoom(1) testId="reset"
               text `${round(columnTop(chain, 0))},${round(columnTop(chain, 1))},${round(splitLeft(chain))},${round(relationTop(chain, "session"))},${round(relationTop(chain, "window"))}` testId="reported"

@@ -7,15 +7,42 @@ pub(crate) fn check_arrows<C: crate::Sources>(plan: &exact_plan::Plan) -> Result
     if C::ROOT_HORIZONTAL && (C::ROOT_ARROWS || C::ROOT_GRID.is_some()) {
         return Err("Choose one root arrow policy".into());
     }
+    if C::BUTTON_KEYS && (!C::ROOT_ARROWS || C::ROOT_GRID.is_some()) {
+        return Err("BUTTON_KEYS requires ROOT_ARROWS without a grid".into());
+    }
     if C::ROOT_HORIZONTAL || C::ROOT_ARROWS || C::ROOT_GRID.is_some() {
         let key = exact_plan::EventKind::Key;
         let mut listeners = exact_core_plan::native_tables::listeners(plan, key);
-        if !listeners.next().is_some_and(|(_, node)| {
+        let root = listeners.next().filter(|(_, node)| {
             node.parent.is_none() && node.arm.is_none() && node.node_type == NodeType::View as u8
-        }) || listeners.next().is_some()
-            || plan.handlers.iter().filter(|h| h.event == key).count() != 1
-        {
-            return Err("Root arrows need one keydown listener on a permanent root view".into());
+        });
+        let Some((id, _)) = root else {
+            return Err("Root arrows need a permanent root view with a keydown listener".into());
+        };
+        let mut actions = plan
+            .handlers
+            .iter()
+            .filter(|h| h.event == key)
+            .map(|h| h.action);
+        let action = actions.next();
+        for (_, row) in listeners {
+            if !C::BUTTON_KEYS {
+                return Err("Root arrows need one permanent root listener. Enable BUTTON_KEYS to bind its action on buttons".into());
+            }
+            let button =
+                row.node_type == NodeType::Pressable as u8 || exact_core_plan::button(plan, &row);
+            let mut parents =
+                std::iter::successors(exact_core_plan::enclosing_row(plan, &row), |&n| {
+                    exact_core_plan::enclosing_row(plan, &plan.node(n))
+                });
+            if !button || actions.next() != action || !parents.any(|n| n == id) {
+                return Err(
+                    "Only buttons under the permanent root can share its keydown action".into(),
+                );
+            }
+        }
+        if actions.next().is_some() {
+            return Err("Root arrows allow one keydown action per target".into());
         }
     }
     Ok(())

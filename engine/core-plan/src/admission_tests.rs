@@ -746,6 +746,10 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
     assert!(admits(movies, audio));
     let video = audio.replace("audio ", "video ");
     assert!(admits(movies, &video));
+    let speed = Links {
+        native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_rate(true) }),
+        ..DYNAMIC
+    };
     let adjustable = Links {
         native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_volume(true) }),
         ..DYNAMIC
@@ -755,6 +759,10 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
         assert!(!admits(movies, &quiet));
         assert!(admits(adjustable, &quiet));
         assert!(!admits(adjustable, &format!("{quiet} loop=true")));
+        let fast = format!("{leaf} playbackRate=1.5");
+        assert!(!admits(adjustable, &fast));
+        assert!(admits(speed, &fast));
+        assert!(!admits(speed, &quiet));
     }
     let timed = Links {
         native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_time(true) }),

@@ -444,6 +444,8 @@ macro_rules! native_readers {
             pub(crate) media_seek: bool,
             #[cfg(feature = "desktop-audio")]
             pub(crate) media_volume: bool,
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) media_rate: bool,
             #[cfg(feature = "text-export")]
             pub(crate) text_export: bool,
             #[cfg(feature = "range-text")]
@@ -483,6 +485,8 @@ macro_rules! native_readers {
                     media_seek: false,
                     #[cfg(feature = "desktop-audio")]
                     media_volume: false,
+                    #[cfg(feature = "desktop-audio")]
+                    media_rate: false,
                     #[cfg(feature = "text-export")]
                     text_export: false,
                     #[cfg(feature = "range-text")]
@@ -606,6 +610,13 @@ impl NativeTables {
     #[cfg(feature = "desktop-audio")]
     pub const fn with_media_volume(mut self, enabled: bool) -> Self {
         self.media_volume = enabled && self.desktop_audio;
+        self
+    }
+
+    /// The presenter applies playbackRate without replacing the current load.
+    #[cfg(feature = "desktop-audio")]
+    pub const fn with_media_rate(mut self, enabled: bool) -> Self {
+        self.media_rate = enabled && self.desktop_audio;
         self
     }
 
@@ -1371,6 +1382,7 @@ pub(crate) fn desktop_media(plan: &Plan, n: &exact_plan::NodesRow, tables: &Nati
                 || match crate::vocab::PropId::from_wire(b.id) {
                     Some(SemanticTag | Src | Paused | Id | TestId) => true,
                     Some(Volume | Muted) => tables.media_volume,
+                    Some(PlaybackRate) => tables.media_rate,
                     _ => false,
                 }
         })

@@ -3,6 +3,8 @@ use crate::windows_host as android;
 use std::cell::RefCell;
 use std::process::Command;
 
+mod interactive;
+
 fn prepare_stage(sdk: &Sdk, stage: &Path) {
     fs::create_dir_all(stage.join("unstripped")).unwrap();
     let ndk = sdk.strip.parent().unwrap().parent().unwrap();

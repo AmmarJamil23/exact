@@ -1380,12 +1380,25 @@ pub(crate) fn attribute_at(
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(html_attribute(name, &resolved.join(" ")));
     }
+    // Keep the first copy's fragment target. Both the dialog and its direct
+    // child know the dialog's view ID, so later copies need no row search.
+    let mut alert_id = |part, dialog| -> Result<String, String> {
+        let name = idref::alert_id(plan, part)?;
+        if !has_prop(plan, part, PropId::Id)
+            && idref::repeated_site(plan, part)
+            && *ids.first_alert.entry(part).or_insert(dialog) != dialog
+        {
+            return Ok(format!("{name}@{dialog}"));
+        }
+        Ok(name)
+    };
     if matches!(id, PropId::Id | PropId::AlertPart) {
         let name = if id == PropId::AlertPart {
             if value.as_str() == Some("actions") || node.props.str(PropId::Id).is_some() {
                 return Ok(String::new());
             }
-            target_id(site, &format!("_exact_alert_{site}"))?
+            let dialog = node.parent.ok_or("alert part has no dialog")?;
+            alert_id(site, dialog)?
         } else {
             let name = value.as_str().ok_or("id needs text")?;
             if idref::repeated_id(plan, site).is_some() {
@@ -1411,7 +1424,7 @@ pub(crate) fn attribute_at(
     }
     if id == PropId::AccessibilityRole && value.as_str() == Some("alertdialog") {
         for (attr, target) in alert_targets(plan, site)? {
-            let name = idref::alert_id(plan, target)?;
+            let name = alert_id(target, node.id)?;
             out.push_str(&html_attribute(attr, &reference(target, &name)?));
         }
     }

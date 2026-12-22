@@ -428,8 +428,11 @@ fn paint_message(fields: &str, repair: &str) -> String {
     format!("The specialized iOS product has no paint reader for {fields}. {repair}")
 }
 
-/// Admission for the static Android source host (LLP 1209.002 D1).
-pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
+#[path = "android_interactive.rs"]
+mod interactive;
+
+/// Admission for the Android source host (LLP 1209.002 D1).
+pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
 
     let paragraphs = super::plan_uses_paragraphs(plan);
@@ -466,14 +469,26 @@ pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
     {
         return Err("An inline text run supports text, color, font styles and letter spacing. Set padding and background-color on the paragraph. Place images outside it.".into());
     }
-    let supported = |b: BindingsRow| {
+    let supported = |b: BindingsRow, button: bool| {
+        if button
+            && !b.written
+            && (b.is_prop(PropId::Type)
+                || b.is_prop(PropId::AccessibilityRole)
+                || b.is_style(Appearance)
+                || b.is_style(BoxSizing))
+        {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::TestId) {
+            return b.direct_text(plan).is_some();
+        }
         if b.is_prop(PropId::ImageSource) {
             return b
                 .direct_text(plan)
                 .is_some_and(|src| src.starts_with("assets/"));
         }
         if b.is_prop(PropId::Text) {
-            return b.direct_text(plan).is_some();
+            return b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
         }
         let style = match b.style_id() {
             Some(Width | Height | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft) => true,
@@ -492,15 +507,19 @@ pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
             })
     };
     if !plan.nodes.iter().all(|n| {
-        matches!(
-            NodeType::from_wire(n.node_type),
-            Some(NodeType::View | NodeType::Text | NodeType::Image)
-        )
-    }) || !plan.bindings.iter().all(supported)
-        || !plan.regions.is_empty()
-        || !plan.handlers.is_empty()
-        || !plan.actions.is_empty()
-        || !plan.slots.is_empty()
+        let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
+        (button
+            || (n.handlers.is_empty()
+                && matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::View | NodeType::Text | NodeType::Image)
+                )))
+            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button))
+    }) || !plan.looks.iter().all(|look| {
+        look.bindings
+            .iter()
+            .all(|id| supported(plan.binding(id), false))
+    }) || !interactive::supported(plan)
         || !plan.resources.is_empty()
         || !plan.routes.is_empty()
         || !plan.timers.is_empty()
@@ -510,7 +529,7 @@ pub fn check_android_static_plan(plan: &Plan) -> Result<(), String> {
         || exact_core_plan::wakelock_required(plan)
         || (paragraphs && super::plan_needs_tier2_text(plan))
     {
-        return Err("Windows source builds support static views, text and bundled images. Supply --host-pack STAGE for another app.".into());
+        return Err("Windows source builds support views, text, bundled images and buttons with local state. Supply --host-pack STAGE for another app.".into());
     }
     Ok(())
 }

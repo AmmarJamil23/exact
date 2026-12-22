@@ -250,6 +250,9 @@ component Files:
       descend(item)
     else:
       select(item)
+  action point(item: Entry):
+    scrollIntoView("entries", item.id, block="nearest")
+    focus(item.id)
   action toggle(item: Entry):
     let removing = marked.includes(item.id)
     let next = removing ? selection.filter(row => row.id != item.id) : selection.concat([item])
@@ -358,7 +361,7 @@ component Files:
       preview()
     else:
       openOrClear()
-  action navigate(key: string, event: KeyboardEvent):
+  action navigate(rowIndex: number, key: string, event: KeyboardEvent):
     if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
       focus("filter")
       preventDefault()
@@ -410,11 +413,20 @@ component Files:
           if key == "a" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
             extend(0, entries.length - 1, false)
             preventDefault()
+          elif key == " " && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && rowIndex >= 0:
+            if !event.repeat:
+              let item = entryAt(entries, rowIndex)
+              toggle(item)
+              point(item)
+            preventDefault()
           elif key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown":
-            let index = moveTo(key, cursor, entries.length)
+            let moving = rowIndex < 0 ? cursor : rowIndex
+            let index = moveTo(key, moving, entries.length)
             let local = !event.ctrlKey && !event.altKey && !event.metaKey
-            let boundary = local && !event.shiftKey && !multiple && !inText && wholePage && index == cursor
-            if event.shiftKey && !event.altKey && !event.metaKey && cursor >= 0:
+            let boundary = local && !event.shiftKey && !multiple && !inText && wholePage && index == cursor && moving == cursor
+            if event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && (key == "ArrowUp" || key == "ArrowDown"):
+              point(entryAt(entries, index))
+            elif event.shiftKey && !event.altKey && !event.metaKey && cursor >= 0:
               extend(multiple ? anchor : cursor, index, event.ctrlKey)
             elif boundary && key == "ArrowDown" && listing.more:
               crossPage(1)
@@ -424,7 +436,7 @@ component Files:
               select(entryAt(entries, index))
             preventDefault()
   view:
-    column keydown=navigate width="100%" height="100%" background-color="light-dark(#f6f8fa, #182027)" padding=18 gap=10 box-sizing="border-box":
+    column keydown=navigate(-1) width="100%" height="100%" background-color="light-dark(#f6f8fa, #182027)" padding=18 gap=10 box-sizing="border-box":
       head title=(pending(listing) || failed(listing) ? "Files" : `${listing.location} — Files`)
       row align-items="center" gap=10 height=36 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#147563, #79d7c0)"
@@ -527,7 +539,7 @@ component Files:
             for term in [needle] key=term:
               list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
                 for item, i in entries key=item.id:
-                  button appearance="none" press=choose(item, i) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-pressed=(marked.includes(item.id) ? "true" : "false") aria-label=(inText ? `${item.name}, line ${item.line}, ${item.excerpt}` : entryLabel(item)) testId=`open-${item.index}`:
+                  button id=item.id appearance="none" keydown=navigate(i) press=choose(item, i) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-pressed=(marked.includes(item.id) ? "true" : "false") aria-label=(inText ? `${item.name}, line ${item.line}, ${item.excerpt}` : entryLabel(item)) testId=`open-${item.index}`:
                     row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(picked == item.id ? "light-dark(#daeee9, #194b45)" : multiple && marked.includes(item.id) ? "light-dark(#e6f4f1, #223f40)" : "light-dark(#ffffff, #202b34)"):
                       column width=20 height=20 justify-content="center" flex-shrink=0:
                         if item.folder:
@@ -541,6 +553,8 @@ component Files:
                         text item.name min-width=0 color="light-dark(#19313e, #e5f4fc)" font-size=15 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`entry-${item.index}`
                         if inText:
                           text `${item.line} · ${item.excerpt}` color="light-dark(#425765, #c0cdd4)" font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`line-${item.index}`
+                      if multiple && marked.includes(item.id):
+                        text "✓" font-weight=600 font-size=16 color="light-dark(#146657, #8cdeca)" testId=`check-${item.index}`
                       text (item.folder ? "Folder   ›" : item.file ? fileSize(item.size) : "Unavailable") testId=`size-${item.index}` font-size=13 color="light-dark(#49616b, #adc7d3)" white-space="nowrap"
           if multiple:
             row height=32 flex-shrink=0 align-items="center" gap=8:

@@ -189,7 +189,7 @@ fn page_zoom_keeps_native_chain_edges_in_window_points() {
             let result = host.resize_with_window_insets(viewport, inset(48.), sample(zoom, root));
             assert!(matches!(result, Verdict::Accepted | Verdict::Idle));
             let (env, chain, _) = host.window.geometry();
-            let bands = chain.unwrap();
+            let bands = chain.unwrap().bands;
             let actual: Vec<_> = bands.iter().map(|b| b.insets[0]).collect();
             assert_eq!(actual, [48., 48., root, root, 32., 24.]);
             assert_eq!(env.safe_area[0], (48. / zoom) as f32);

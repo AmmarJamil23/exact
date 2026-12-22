@@ -12,7 +12,7 @@ const BOM: &str = "\u{feff}";
 pub(super) struct FileSession {
     path: PathBuf,
     _lease: File,
-    original: Option<String>,
+    original: Option<Arc<str>>,
     signature: bool,
     saved: u64,
 }
@@ -123,7 +123,7 @@ impl SelectedNote {
         // A stale choice must fail before creating a sidecar. Check again under the lease.
         self.verified_source()?;
         let mut session = FileSession::acquire(&self.path)?;
-        session.original = Some(self.verified_source()?);
+        session.load(&self.verified_source()?);
         Ok(session)
     }
 }
@@ -180,7 +180,7 @@ impl FileSession {
         let mut file = Self::acquire(path)?;
         file.signature = signature;
         file.save(text, revision)?;
-        if read(&file.path)? != file.original {
+        if !file.unchanged(&file.path)? {
             return Err(io::Error::other(
                 "Check the new file. The editor could not verify the saved text.",
             ));
@@ -188,17 +188,34 @@ impl FileSession {
         Ok(file)
     }
 
+    fn load(&mut self, raw: &str) {
+        self.signature = raw.starts_with(BOM);
+        self.original = Some(Arc::from(raw.strip_prefix(BOM).unwrap_or(raw)));
+    }
+
+    fn prefix(&self, text: &str) -> &'static str {
+        // Protect a literal leading U+FEFF only while present. Undo must
+        // still fit an originally unsigned file at the byte limit.
+        if self.signature || text.starts_with(BOM) {
+            BOM
+        } else {
+            ""
+        }
+    }
+
+    fn unchanged(&self, path: &Path) -> io::Result<bool> {
+        Ok(match (read(path)?, self.original.as_deref()) {
+            (None, None) => true,
+            (Some(raw), Some(text)) => raw.strip_prefix(self.prefix(text)) == Some(text),
+            _ => false,
+        })
+    }
+
     fn save(&mut self, text: &str, revision: u64) -> io::Result<()> {
         if self.saved == revision && self.original.is_some() {
             return Ok(());
         }
-        // Protect a literal leading U+FEFF only while present. Undo must
-        // still fit an originally unsigned file at the byte limit.
-        let prefix = if self.signature || text.starts_with(BOM) {
-            BOM
-        } else {
-            ""
-        };
+        let prefix = self.prefix(text);
         if (text.len() + prefix.len()) as u64 > LIMIT || text.contains('\0') {
             return Err(io::Error::other(
                 "The note needs UTF-8 text up to 16 MiB without nulls.",
@@ -210,15 +227,15 @@ impl FileSession {
         stage.write_all(text.as_bytes())?;
         stage.as_file().sync_all()?;
         let stage = stage.into_temp_path();
-        if read(&self.path)? != self.original {
+        if !self.unchanged(&self.path)? {
             return Err(io::Error::other("The file changed outside this window."));
         }
-        if let Some(previous) = &self.original {
-            replace(stage, &self.path, previous)?;
+        if self.original.is_some() {
+            replace(stage, self)?;
         } else {
             stage.persist_noclobber(&self.path).map_err(|e| e.error)?;
         }
-        self.original = Some([prefix, text].concat());
+        self.original = Some(Arc::from(text));
         self.saved = revision;
         Ok(())
     }
@@ -227,13 +244,13 @@ impl FileSession {
 // Keep the version actually displaced by Windows if a writer won the race
 // after the last comparison. Never discard it on an uncertain outcome.
 #[cfg(windows)]
-fn replace(stage: tempfile::TempPath, path: &Path, previous: &str) -> io::Result<()> {
+fn replace(stage: tempfile::TempPath, file: &FileSession) -> io::Result<()> {
     use windows::Win32::Storage::FileSystem::ReplaceFileW;
     use windows_core::HSTRING;
     let backup = displaced(&stage);
     unsafe {
         ReplaceFileW(
-            &HSTRING::from(path),
+            &HSTRING::from(file.path.as_path()),
             &HSTRING::from(stage.as_ref() as &Path),
             &HSTRING::from(backup.as_path()),
             Default::default(),
@@ -241,7 +258,7 @@ fn replace(stage: tempfile::TempPath, path: &Path, previous: &str) -> io::Result
             None,
         )?;
     }
-    if read(&backup)?.as_deref() != Some(previous) {
+    if !file.unchanged(&backup)? {
         return Err(io::Error::other(format!(
             "Another edit is preserved in {}. Copy it to a new .md name to read it.",
             backup.display()
@@ -251,8 +268,8 @@ fn replace(stage: tempfile::TempPath, path: &Path, previous: &str) -> io::Result
 }
 
 #[cfg(not(windows))]
-fn replace(stage: tempfile::TempPath, path: &Path, _: &str) -> io::Result<()> {
-    stage.persist(path).map_err(|e| e.error)
+fn replace(stage: tempfile::TempPath, file: &FileSession) -> io::Result<()> {
+    stage.persist(&file.path).map_err(|e| e.error)
 }
 
 enum Source<'a> {
@@ -304,26 +321,26 @@ impl Form {
             Source::Selected(note) => note.path(),
         };
         let explain = |e: io::Error| format!("{}: {e}", path.display());
-        let mut file = match source {
+        let file = match source {
             Source::New(_) => {
                 FileSession::create(path, "", field.accepted, false).map_err(explain)?
             }
             Source::Open(_) => {
                 let mut file = FileSession::acquire(path).map_err(explain)?;
-                file.original = read(&file.path).map_err(explain)?;
+                if let Some(raw) = read(&file.path).map_err(explain)? {
+                    file.load(&raw);
+                }
                 file
             }
             #[cfg(feature = "note-search")]
             Source::Selected(note) => note.reopen().map_err(explain)?,
         };
-        let body = file.original.as_deref().unwrap_or_default();
-        file.signature = body.starts_with(BOM);
-        let body = body.strip_prefix(BOM).unwrap_or(body);
-        self.host.enter(node, body.to_owned())?;
-        if self.host.field_text(node) != body {
+        let body = file.original.clone().unwrap_or_default();
+        self.host.enter(node, body.to_string())?;
+        if self.host.field_text(node) != body.as_ref() {
             return Err("Could not load the document into its field.".into());
         }
-        field.initial = Arc::from(body);
+        field.initial = body;
         self.document = Some(file);
         Ok(())
     }

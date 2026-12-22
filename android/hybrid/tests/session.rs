@@ -59,6 +59,56 @@ fn single_line_labels_select_android_typography_without_a_font_or_line_height() 
     }
 }
 
+#[test]
+fn alphabetic_end_uses_the_last_visible_baseline() {
+    let source = r#"component App:
+  view:
+    column text-box-edge="text alphabetic":
+      view position="relative" width=320 height=180:
+        view position="absolute" left=0 right=0 top=160 height=1 background-color="blue" testId="rule"
+        text "Daily goal" position="absolute" left=112 right=112 bottom=20 font-size="28px" text-align="center" text-box="trim-end text alphabetic" testId="caption"
+        text "74" position="absolute" left=8 width=96 bottom=20 font-size="28px" text-align="center" text-box="trim-end text alphabetic" testId="number"
+      text "Daily goal" width=160 font-size=40 testId="plain"
+      text "Daily goal" width=160 font-size=40 text-box-trim="trim-end" testId="wrapped"
+      text "Daily goal" width=240 font-size=40 text-box-trim="trim-end" testId="wide"
+      text "Daily goal" width=96 font-size=40 text-box-trim="trim-end" line-clamp=2 testId="limited"
+"#;
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let frame = |id| mirror.nodes[&mirror.by_test_id(id).unwrap()].frame;
+    let trim = cfg!(any(exact_text_box, not(exact_native)));
+    // FixedMeasure puts the first baseline at the font size and advances 1.25 em.
+    let rule = frame("rule")[1];
+    assert_eq!(rule, 160.);
+    for (id, baseline) in [("caption", 28. + 35.), ("number", 28.)] {
+        let [_, top, width, height] = frame(id);
+        assert_eq!(width, 96.);
+        assert_eq!(top + height, rule);
+        assert_eq!(top + baseline, if trim { rule } else { rule - 7. }, "{id}");
+    }
+    let descent = if trim { 10. } else { 0. };
+    for (id, height) in [
+        ("plain", 100.),
+        ("wrapped", 100. - descent),
+        ("wide", 50. - descent),
+        ("limited", 100. - descent),
+    ] {
+        assert_eq!(frame(id)[3], height, "{id}");
+    }
+}
+
 #[cfg(exact_typography)]
 #[test]
 fn spacing_reaches_the_canvas_and_clears_on_a_style_only_update() {

@@ -199,8 +199,8 @@ struct MacTextStyleExtra {
   var decoration: UInt32 = 0
   var numeric: UInt32 = 0
   var spacing: Float = 0
-  var lineHeightSet: UInt32 = 0
-  var lineHeight: Float = 0
+  var line_height_set: UInt32 = 0
+  var line_height: Float = 0
   var slant: UInt32 = 0
   var whitespace: UInt32 = 0
   var family: UInt32 = 0
@@ -551,6 +551,7 @@ final class AppSceneControl: SceneControlView {}
 
 final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   struct Label { var runs = MacInlineRuns() }
+  func applyTextBox(_ row: ExactSceneTextStyle?) {}
   var label: Label?
   var configurations = 0
   var axHidden = false

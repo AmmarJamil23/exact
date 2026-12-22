@@ -123,6 +123,15 @@ where
     #[cfg(feature = "paired-arrows")]
     fn arrow_owner(&self, name: &str, grid: Option<&str>) -> Option<(u32, u32, u64)> {
         let node = self.live_focus()?;
+        if grid.is_none() {
+            let mut at = node;
+            while let Some(parent) = self.snapshot.parent(at) {
+                if self.companion.nodes.get(&at).is_some_and(|m| m.has_key) {
+                    return None;
+                }
+                at = parent;
+            }
+        }
         self.arrow_target(name, grid, node)
     }
 

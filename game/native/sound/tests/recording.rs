@@ -3,27 +3,12 @@
 mod common;
 
 use common::*;
-use exact_game_audio::{Audio, Samples, Source};
+use exact_game_audio::Audio;
 use exact_game_core::{data, InputEvent, InputKind, Player};
 use exact_game_native::{Consume, World};
 use exact_game_native_sound::{Count, Format, Heard, Recorder, Seed};
 use exact_game_session::Reader;
 use exact_game_web_sounding::{sounds, Args};
-
-/// The game's one-shots, over continuous voices that are silent: a voice starts
-/// again with each history, so only one-shots can match a recording never split.
-fn one_shots() -> Audio {
-    let samples = |wave: Vec<i16>| Source::Samples(Samples::mono(24_000, wave));
-    let ramp = |n: i16, step: i16| samples((1..=n).map(|i| i * step).collect());
-    let mut bank = Audio::new()
-        .bus("effects")
-        .sound("blip", ramp(400, 50))
-        .sound("click", ramp(480, 31));
-    for name in ["bell", "tap", "hum", "buzz", "hiss"] {
-        bank = bank.sound(name, samples(vec![0; 480]));
-    }
-    bank
-}
 
 /// A world heard on a recording that keeps its samples.
 struct Recording {

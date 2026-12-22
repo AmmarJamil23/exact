@@ -626,6 +626,30 @@ final class Typist: ExactNativeInstance {
         "{burst}"
     );
     assert_eq!(burst["script"]["steps"], 5002, "{burst}");
+    // Without a worker, a timing covers the engine's turn too.
+    assert!(burst["script"].get("timing").is_none(), "{burst}");
+}
+
+pub(super) fn check_worker_bursts(executable: &Path, out_root: &Path) {
+    // Steps match the presses the engine ran, past the size of the worker's queue.
+    // A button can disable itself on the last repeat or before it.
+    let bursts = run_with_probe_and_script(
+        executable,
+        &out_root.join("list-bursts.json"),
+        Some(concat!(
+            "press:next;bench-press:tens:9;bench-press:next:64;",
+            "bench-press:tens:40;bench-press:absent:40;",
+            "bench-press:next:5000;bench-press:detail:3"
+        )),
+    );
+    let missed = serde_json::json!([
+        "bench-press:tens:40",
+        "bench-press:absent:40",
+        "bench-press:detail:3"
+    ]);
+    assert_eq!(bursts["script"]["missed"], missed, "{bursts}");
+    assert_eq!(bursts["script"]["steps"], 5081, "{bursts}");
+    assert!(probe_texts(&bursts).contains(&"Cursor 5081"), "{bursts}");
 }
 
 #[test]

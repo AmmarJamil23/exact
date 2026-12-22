@@ -5,9 +5,9 @@ mod common;
 
 use common::*;
 use exact_game_core::{data, Sim};
-use exact_game_native::{held, Command, Event, Note, Options};
+use exact_game_native::{held, Command, Event, Note, Options, Run};
 use exact_game_native_sound::{
-    consumer, Count, Counts, Event as Counted, Format, Recorder, Seed, Sound, SLOTS,
+    consumer, Count, Counts, Event as Counted, Format, Heard, Recorder, Seed, Sound, HELD, SLOTS,
 };
 use exact_game_session::Unread;
 use exact_game_web::Session as Shell;
@@ -74,6 +74,43 @@ fn one_a_held_run_from_a_save_reports_the_repeated_tick_in_its_frames() -> Check
         world.sim().tick().0 == 22 && out.ends_with(" 2400 frames at 48000 Hz\n"),
         "two ticks from tick 20 wrote {out:?}"
     );
+    Ok(())
+}
+
+/// Each cloned start makes one held consumer on its own recorder.
+#[test]
+fn one_each_held_run_is_heard_on_the_recorder_its_start_captured() -> Check {
+    let runs = [3, 5].map(|ticks| {
+        let recorder = Recorder::new(Some(HELD));
+        recorder.tape().keep = true;
+        let (made, calls) = mpsc::channel();
+        let captured = recorder.clone();
+        let mut options = sounding();
+        let start = options.start.consumer(move |run, reader| {
+            made.send(run).unwrap();
+            Box::new(Heard::held(&sounds(), reader, captured.clone()))
+        });
+        options.start = start.clone();
+        (ticks, recorder, calls, options)
+    });
+    for (ticks, _, _, options) in &runs {
+        let command = Command {
+            held: true,
+            ticks: *ticks,
+            ..Command::default()
+        };
+        held::run(options, &command)?;
+    }
+    for (ticks, recorder, calls, options) in runs {
+        drop(options);
+        assert_eq!(calls.try_recv(), Ok(Run::Held));
+        assert_eq!(calls.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let samples = recorder.tape().kept.len() as u64;
+        ensure!(
+            samples == ticks * 800 * u64::from(HELD.channels),
+            "a run of {ticks} ticks recorded {samples} samples"
+        );
+    }
     Ok(())
 }
 

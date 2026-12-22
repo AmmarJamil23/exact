@@ -88,7 +88,7 @@ final class SessionView: SessionViewBase {
   private var localEventMonitor: Any?
   private var rootTrackingArea: NSTrackingArea?
   var pageZoom = MacPageZoom()
-  private var viewport = AppViewport()
+  private(set) var viewport = AppViewport()
   private enum ViewportLayout { case ready, applying, pending }
   private var viewportLayout = ViewportLayout.ready
   private let planData: Data
@@ -872,6 +872,7 @@ final class SessionView: SessionViewBase {
     var stepsRun = 0
     var missedSteps: [String] = []
     var timeouts: [[String: Any]] = []
+    var burst: (step: String, sent: Int, ran: Int)?
 
     func executeNext(_ deadline: DispatchTime? = nil) {
       var localDeadline = deadline
@@ -889,7 +890,7 @@ final class SessionView: SessionViewBase {
           DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(2)) { executeNext(limit) }
           return
         }
-        guard let rawStep = steps.popFirst() else { break }
+        guard let rawStep = burst?.step ?? steps.popFirst() else { break }
         localDeadline = nil
         // Keep the empty value in `type:search:`.
         let parts = rawStep.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
@@ -907,7 +908,7 @@ final class SessionView: SessionViewBase {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
           switch op {
-          case "press": return timed { performAccessiblePress(id) }
+          case "press", "bench-press": return timed { performAccessiblePress(id) }
           case "submit": return timed { deliverAppFieldSubmit(self, id) }
           case "type": return timed { postScriptText(id, value ?? "") }
           case "focus": return focusMacNodeById(id, notifyEngine: true)
@@ -937,15 +938,31 @@ final class SessionView: SessionViewBase {
           let delay = DispatchTimeInterval.milliseconds(Int(ms.rounded()))
           DispatchQueue.main.asyncAfter(deadline: .now() + delay) { executeNext() }
           return
-        case "wait-for":
-          guard parts.count == 3, !parts[1].isEmpty, let ms = Int(parts[2]), (1...5000).contains(ms)
+        case "wait-for", "bench-press":
+          guard let count = value.flatMap(Int.init), (1...5000).contains(count), !parts[1].isEmpty
           else {
             missedSteps.append(rawStep)
             continue
           }
+          if op == "bench-press" {
+            // A worker needs room for acknowledgements in its 64-input queue.
+            var run = burst ?? (step: rawStep, sent: 0, ran: 0)
+            let end = macCoreOffMain ? min(count, run.sent + 32) : count
+            run.ran -= takeDroppedMacPresses(self, posting: run.sent < count)
+            for _ in run.sent..<end where performAction() { run.ran += 1 }
+            if macCoreOffMain && run.sent < count {
+              run.ran -= takeDroppedMacPresses(self, posting: false)
+              burst = (rawStep, end, run.ran)
+              continue
+            }
+            stepsRun += run.ran
+            if run.ran < count { missedSteps.append(rawStep) }
+            burst = nil
+            continue
+          }
           if targetId() != nil { break }
           let start = ProcessInfo.processInfo.systemUptime
-          let deadline = DispatchTime.now() + .milliseconds(ms)
+          let deadline = DispatchTime.now() + .milliseconds(count)
           func timeout() {
             let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
             timeouts.append(["test_id": parts[1], "waited_ms": Int(elapsed.rounded())])
@@ -975,21 +992,6 @@ final class SessionView: SessionViewBase {
           timer.schedule(deadline: deadline)
           timer.activate()
           return
-        case "bench-press":
-          // A burst holds the report until it ends, so bound it like wait-for.
-          guard let count = value.flatMap(Int.init), (1...5000).contains(count) else {
-            missedSteps.append(rawStep)
-            continue
-          }
-          // Count and time only accepted presses. One entry marks an incomplete burst.
-          var accepted = 0
-          for _ in 0..<count {
-            guard let id = targetId(), timed({ performAccessiblePress(id) }) else { continue }
-            accepted += 1
-          }
-          stepsRun += accepted
-          if accepted < count { missedSteps.append(rawStep) }
-          continue
         case "resize":
           guard let h = value.flatMap(Double.init), let w = Double(parts[1]), w > 0, h > 0,
             let window
@@ -1042,6 +1044,7 @@ final class SessionView: SessionViewBase {
         "vector_views": views.values.filter { isMacVectorView($0) }.count,
       ]
       if !timeouts.isEmpty { metrics["timeouts"] = timeouts }
+      if macCoreOffMain { metrics["timing"] = "host" }
       completion(metrics)
     }
 

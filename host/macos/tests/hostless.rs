@@ -769,9 +769,8 @@ component Detail:
     assert!(text.contains("resolveMacCustomFont("));
     assert!(text.contains("override func viewDidChangeEffectiveAppearance()"));
     assert!(text.contains("func macViewIsDark(_ view: NSView) -> Bool"));
-    assert!(
-        applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
-    );
+    assert!(applier.contains("clamp: Int(clampInfo.clamp)"));
+    assert!(text.contains("macWhitespaceIsNowrap(whitespace) ? 1 : clamp"));
     assert!(fonts.contains("postScriptName"));
     let appearance =
         "let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance";
@@ -855,7 +854,7 @@ component Detail:
     assert!(transport.contains("carrier.openKept(location: location, kept: kept)"));
     assert!(session.contains("openAppSession(self, raw, startURL)"));
     let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("video: true,"));
+    assert!(select_rs.contains("video: true from exact_core_link::plan_uses_video(plan)"));
     assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
     assert!(build_rs.contains("let contents = candidate_bundle.join(\"Contents\")"));
     assert!(build_rs.contains("compiled.stage(&app_dir, &contents,"));
@@ -1336,7 +1335,8 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     let strip = build_rs[strip_idx..].split_once(';').unwrap().0;
     assert!(strip.contains("args([\"-S\", \"-x\"]") && strip.ends_with(")?"));
     let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("dialog_commands: true,"));
+    assert!(select_rs
+        .contains("dialog_commands: true from exact_core_link::dialog_commands_required(plan)"));
     assert!(select_rs.contains("appkit_host: true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
     assert!(build_rs.contains("fs::copy(&template_exec"));

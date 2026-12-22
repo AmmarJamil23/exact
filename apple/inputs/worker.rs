@@ -29,6 +29,7 @@ fn pop_trimmed<T>(q: &mut VecDeque<T>) -> Option<T> {
     item
 }
 
+// A scripted burst in the Mac SessionView.swift posts half of this at a time.
 const WORKER_QUEUE_CAPACITY: usize = 64;
 
 /// `Send + 'static` capability token crossing between the worker thread and main transport host.
@@ -357,11 +358,24 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some((_sequence, identity)) =
-                    pop_trimmed(&mut self.meta.0.lock().unwrap().pending_shown)
-                else {
+                let mut meta = self.meta.0.lock().unwrap();
+                let Some((_sequence, identity)) = pop_trimmed(&mut meta.pending_shown) else {
                     return Verdict::WrongSession;
                 };
+                #[cfg(all(exact_host_appkit, exact_native))]
+                {
+                    use exact_scene::NativeEvent;
+                    self.requests.probe_press = _sequence <= meta.appkit.probe_through
+                        && matches!(
+                            *input,
+                            Event::Press { .. }
+                                | Event::Native {
+                                    kind: NativeEvent::Activate | NativeEvent::Navigate,
+                                    ..
+                                }
+                        );
+                }
+                drop(meta);
                 #[cfg(any(exact_mac_selection, exact_mac_replacements))]
                 {
                     self.requests.input_through = Some(_sequence);
@@ -754,25 +768,6 @@ impl WorkerSession {
         session
     }
 
-    unsafe fn set_wake(
-        &mut self,
-        ctx: *mut c_void,
-        wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-        drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-    ) {
-        let host_wake = Arc::new(WakeBox::new(ctx, wake_fn, drop_fn));
-        let (old_wake, trigger_wake) = {
-            let mut m = self.meta.0.lock().unwrap();
-            let old = m.wake.replace(host_wake.clone());
-            let trigger = (m.ready_cond && !m.closed).then_some(host_wake);
-            (old, trigger)
-        };
-        drop(old_wake);
-        if let Some(w) = trigger_wake {
-            w.call();
-        }
-    }
-
     /// Wait up to `timeout_ms` for the worker to publish a revision (bounded non-deadlocking
     /// synchronous fast-path for discontinuous teleports/jumps so landing completes in < 12 ms).
     fn take_waiting_ms(&mut self, timeout_ms: u64) -> Option<Revision> {
@@ -1044,10 +1039,20 @@ pub unsafe extern "C" fn exact_worker_set_wake(
     wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
     drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
 ) {
-    if raw.is_null() {
+    let Some(session) = raw.cast::<WorkerSession>().as_ref() else {
         return;
+    };
+    let host_wake = Arc::new(WakeBox::new(ctx, wake_fn, drop_fn));
+    let (old_wake, trigger_wake) = {
+        let mut m = session.meta.0.lock().unwrap();
+        let old = m.wake.replace(host_wake.clone());
+        let trigger = (m.ready_cond && !m.closed).then_some(host_wake);
+        (old, trigger)
+    };
+    drop(old_wake);
+    if let Some(w) = trigger_wake {
+        w.call();
     }
-    (*raw.cast::<WorkerSession>()).set_wake(ctx, wake_fn, drop_fn);
 }
 
 // These calls borrow a live session for one turn. Entries that accept null,
@@ -1236,13 +1241,6 @@ pub unsafe extern "C" fn exact_worker_run_shown(_raw: *mut c_void, ran: *mut boo
     true
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_shown_identity(raw: *mut c_void) -> *mut ShownIdentity {
-    let s = &*raw.cast::<WorkerSession>();
-    s.shown()
-        .map_or(ptr::null_mut(), |id| Box::into_raw(Box::new(id)))
-}
-
 #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
 fn geometry_observation(input: &Event) -> bool {
     matches!(
@@ -1347,6 +1345,11 @@ impl WorkerSession {
 }
 
 worker_ffi! {
+    unsafe fn exact_worker_shown_identity(&s) -> *mut ShownIdentity {
+        s.shown()
+            .map_or(ptr::null_mut(), |id| Box::into_raw(Box::new(id)))
+    }
+
     unsafe fn exact_worker_press(
         &mut s,
         target: *const Target,
@@ -1379,9 +1382,15 @@ worker_ffi! {
     }
 
     unsafe fn exact_worker_back(&mut s) -> bool {
-        s.worker
-            .as_ref()
-            .is_some_and(|w| w.post_reserving_slot(Event::Back).is_ok())
+        #[cfg(all(exact_host_appkit, exact_native))]
+        let mut meta = s.meta.0.lock().unwrap();
+        let posted = s.worker.as_ref().is_some_and(|w| w.post_reserving_slot(Event::Back).is_ok());
+        // Toolbar Back has no shown identity. Its inputs run in posting order.
+        #[cfg(all(exact_host_appkit, exact_native))]
+        if posted && meta.appkit.probe_through == Sequence::MAX {
+            meta.appkit.probe_backs += 1;
+        }
+        posted
     }
 
     unsafe fn exact_worker_dismiss_modal(&mut s, modal_root_visit: u64, _count: u32) -> bool {

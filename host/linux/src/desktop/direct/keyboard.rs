@@ -94,7 +94,12 @@ impl Keyboard {
         // SAFETY: the keyboard owns the state throughout both lookups.
         unsafe {
             Key {
-                symbol: xkb_state_key_get_one_sym(self.0, key),
+                // XKB puts KP_Home through KP_End in the same order as Home through End.
+                symbol: match xkb_state_key_get_one_sym(self.0, key) {
+                    s @ 0xff95..=0xff9c => 0xff50 + (s - 0xff95),
+                    0xff9f => 0xffff, // KP_Delete
+                    s => s,
+                },
                 text: char::from_u32(xkb_state_key_get_utf32(self.0, key))
                     .filter(|c| !c.is_control()),
                 shift: self.shift(),

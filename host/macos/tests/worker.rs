@@ -1494,5 +1494,7 @@ component Choice(id: string, choose: action):
 
 #[path = "worker/focus_ring.rs"]
 mod focus_ring;
+#[path = "worker/presses.rs"]
+mod presses;
 #[path = "worker/viewport.rs"]
 mod viewport;

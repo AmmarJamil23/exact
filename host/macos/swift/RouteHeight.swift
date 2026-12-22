@@ -32,10 +32,9 @@ struct MacRouteHeight {
     }
     if observation == nil { observation = pane.observeHeight(of: parent) }
     let safe = pane.safeAreaInsets
-    let cover = host.window?.styleMask.contains(.fullSizeContentView) == true
     let value = detent.resolve(
       content: CGFloat(node.height), available: limit(parent),
-      clearance: cover ? 0 : safe.top + safe.bottom)
+      clearance: host.viewport.cover ? 0 : safe.top + safe.bottom)
     let next = PixelGrid(scale: sheet.backingScaleFactor).snap(value)
     guard next != last else { return }
     request = (detent, next)

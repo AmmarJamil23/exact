@@ -233,6 +233,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// through the same data. No step may replace the navigation scope.
     #[cfg(feature = "paired-arrows")]
     const ROOT_ARROWS: bool = false;
+    /// With ROOT_ARROWS, let focused buttons bind the root key action for individual dispatch.
+    #[cfg(feature = "paired-arrows")]
+    const BUTTON_KEYS: bool = false;
     /// A permanent root handles plain Left and Right synchronously.
     /// Each step must preserve focus and the navigation scope.
     #[cfg(feature = "paired-arrows")]

@@ -5,6 +5,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_android_canvas)");
     println!("cargo:rustc-check-cfg=cfg(exact_popovers)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
+    println!("cargo:rustc-check-cfg=cfg(exact_slider_text)");
+    println!("cargo:rustc-check-cfg=cfg(exact_dynamic_slider_text)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_apple_markdown)");
@@ -23,6 +25,9 @@ fn main() {
     }
     if !product || enabled("CORE_DYNAMIC") {
         println!("cargo:rustc-cfg=exact_invokers");
+        if enabled("NATIVE") && !enabled("HOST_APPKIT") {
+            println!("cargo:rustc-cfg=exact_dynamic_slider_text");
+        }
     }
     if general && development {
         println!("cargo:rustc-cfg=exact_engine_development");

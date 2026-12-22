@@ -1291,6 +1291,8 @@ dependencies = [
  "exact-game-web",
  "exact-game-web-sound",
  "exact-game-web-sounding",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
 ]
 
 [[package]]

@@ -36,6 +36,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub back_guards: bool,
     pub drawn_bars: bool,
     uikit: bool,
+    #[cfg(exact_dynamic_slider_text)]
+    slider_text: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
@@ -177,6 +179,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             back_guards: false,
             drawn_bars: false,
             uikit: links.uikit_scene(),
+            #[cfg(exact_dynamic_slider_text)]
+            slider_text: links.uikit_scene() && exact_core_plan::needs_slider_text(plan),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
@@ -534,34 +538,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         Some(fresh)
-    }
-
-    pub(super) fn update_stacking_inputs(
-        &self,
-        projection: &mut Projection,
-        removed: &[SlotId],
-        created: Vec<(SlotId, crate::stacking::Inputs)>,
-    ) {
-        if removed.is_empty() && created.is_empty() {
-            return;
-        }
-        if projection.stacking_inputs.is_none() && !created.is_empty() {
-            projection.stacking_inputs = Some(alloc::rc::Rc::new(crate::stacking::Retained::new(
-                &self.stacking_written,
-            )));
-        }
-        if let Some(rc) = &mut projection.stacking_inputs {
-            let map = alloc::rc::Rc::make_mut(rc);
-            for id in removed {
-                map.remove(id);
-            }
-            for (id, inputs) in created {
-                map.insert(id, inputs);
-            }
-            if map.is_empty() {
-                projection.stacking_inputs = None;
-            }
-        }
     }
 
     pub(super) fn stacking_inputs(
@@ -1293,6 +1269,17 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         let fields = {
             let mut fields = fields;
+            #[cfg(any(exact_slider_text, exact_dynamic_slider_text))]
+            if kind == Kind::Range {
+                #[cfg(exact_dynamic_slider_text)]
+                let carried_ref = carried_ref.filter(|_| self.slider_text);
+                if let Some(text) = carried_ref
+                    .and_then(|set| carried::column_text(set, PropId::AccessibilityValueText))
+                    .filter(|text| !text.with_str(str::is_empty))
+                {
+                    fields.text = Some(text.try_string().map_err(fault)?);
+                }
+            }
             fields.role = fields.role.or(implicit_role);
             fields
         };

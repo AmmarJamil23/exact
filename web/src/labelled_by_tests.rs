@@ -699,6 +699,38 @@ fn ordinary_settings_keep_direct_and_indirect_names() {
 }
 
 #[test]
+fn repeated_alerts_reference_their_own_title_and_message() {
+    let (_temp, mut build) = fixture(
+        r#"component App:
+  view:
+    column:
+      for n in [1, 2] key=n:
+        dialog role="alertdialog":
+          text "Delete note?"
+          text "This cannot be undone."
+          button "Cancel"
+"#,
+    );
+    for development in [false, true] {
+        build.development = development;
+        let site = prepare(&build).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        let mut ids = std::collections::BTreeSet::new();
+        for dialog in html.split("<dialog ").skip(1) {
+            let (attrs, body) = dialog.split_once('>').unwrap();
+            let mut parts = body.split(" id=\"").skip(1);
+            for attr in ["aria-labelledby", "aria-describedby"] {
+                let id = parts.next().unwrap().split_once('"').unwrap().0;
+                assert!(ids.insert(id), "duplicate alert id {id}");
+                assert!(attrs.contains(&format!(r#"{attr}="{id}""#)), "{attrs}");
+            }
+        }
+        assert_eq!(ids.len(), 4);
+        assert!(ids.contains("_exact_alert_2") && ids.contains("_exact_alert_3"));
+    }
+}
+
+#[test]
 fn site_and_viewport_references() {
     check(
         include_str!("../../contract/reference/docs/patterns/site/app.contract"),

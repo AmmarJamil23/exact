@@ -828,6 +828,41 @@ struct TextAreaProbeMain {
       area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
       "live replacement must preserve the selection over the new text")
     check(host.posts.count == beforeLive + 1, "refused replacements must not post")
+    let replacements: [(UInt32, String, String)] = [
+      (1, "a\r\nb", "ab"),
+      (2, "a\r\nb", "a\nb"),
+      (2, "a\r\n\u{0301}b", "a\n\u{0301}b"),
+      (2, "a\r\u{0301}b", "a\n\u{0301}b"),
+      (1, "a\n\u{0301}b", "a\u{0301}b"),
+    ]
+    for (id, input, inserted) in replacements {
+      let field = host.views[id] as! any TextInputView
+      s.texts[id] = "XY"
+      host.fieldFace(id)
+      host.settleFields()
+      check(host.focusEditor(id), "focus for line break replacement")
+      field.selectedTextRange = field.textInputRange(NSRange(location: 1, length: 0))
+      let before = host.posts.count
+      var words: [(UInt32, UInt32)] = [(61, id), (62, 1), (63, 1)]
+      words += input.unicodeScalars.map { (64, $0.value) }
+      words.append((65, 1))
+      check(apply(words), "apply line break replacement")
+      let value = "X\(inserted)Y"
+      let posted = host.posts.dropFirst(before)
+      check(
+        posted.count == 1 && posted.first?.0.node == id && posted.first?.1 == value,
+        "editor \(id) expected \(value.debugDescription) once, got \(posted.map { $0.1 })")
+      s.header.revision += 1
+      s.texts[id] = posted.first?.1
+      host.fieldFace(id)
+      host.settleFields()
+      check(
+        field.textInputText == value
+          && field.textInputSelection == NSRange(location: 1, length: inserted.utf16.count)
+          && field.selectedTextRange.flatMap { field.text(in: $0) } == inserted,
+        "editor \(id) must select only the normalized replacement after echo")
+    }
+    check(host.focusEditor(2), "start the focus change in the textarea")
     s.header.revision = 0x1_0000_0004
     for id: UInt32 in [1, 2] {
       let field = host.views[id] as! any TextInputView

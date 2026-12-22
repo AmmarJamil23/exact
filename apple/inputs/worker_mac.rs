@@ -315,6 +315,7 @@ pub(super) struct WindowRequests {
     menu: Option<u64>,
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<u64>,
+    pub(super) probe_press: bool,
     in_flight: bool,
     #[cfg(any(exact_mac_selection, exact_mac_replacements))]
     pub(super) input_through: Option<u64>,
@@ -332,6 +333,11 @@ impl WorkerCore {
             }
         }
         let mut menu = None;
+        if let Event::Back = event {
+            let mut meta = self.meta.0.lock().unwrap();
+            self.requests.probe_press = meta.appkit.probe_backs > 0;
+            meta.appkit.probe_backs -= u32::from(self.requests.probe_press);
+        }
         if let Event::Shown { input, .. } = &event {
             if let Event::Native { kind, request, .. } = **input {
                 use exact_scene::NativeEvent;
@@ -347,8 +353,17 @@ impl WorkerCore {
         let verdict = self.post(event);
         if verdict == Verdict::Queued {
             self.requests.aiming = menu;
+        } else {
+            self.finish_press(verdict);
         }
         verdict
+    }
+
+    // An earlier press can disable or remove the target of one still in the queue.
+    fn finish_press(&mut self, verdict: Verdict) {
+        if std::mem::take(&mut self.requests.probe_press) && verdict != Verdict::Accepted {
+            self.meta.0.lock().unwrap().appkit.dropped_presses += 1;
+        }
     }
 
     pub(super) fn acknowledge_window(&mut self, ack: Acknowledgement) -> Verdict {
@@ -405,6 +420,7 @@ impl WorkerCore {
     }
 
     pub(super) fn finish_window_input(&mut self, verdict: Verdict) {
+        self.finish_press(verdict);
         if let Some(request) = self.requests.aiming.take() {
             self.requests.menu = (verdict == Verdict::Accepted).then_some(request);
         }
@@ -840,6 +856,12 @@ pub(super) struct Projection {
     pub(super) updates: Vec<WindowUpdate>,
     #[cfg(exact_native)]
     keys: KeyCompletion,
+    #[cfg(all(exact_host_appkit, exact_native))]
+    pub(super) probe_through: Sequence,
+    #[cfg(all(exact_host_appkit, exact_native))]
+    pub(super) probe_backs: u32,
+    #[cfg(all(exact_host_appkit, exact_native))]
+    dropped_presses: u32,
     #[cfg(exact_mac_calls)]
     pub(super) calls: Vec<Call<<CoreEngine as Engine>::Capability>>,
     #[cfg(exact_mac_modules)]
@@ -1099,6 +1121,21 @@ impl WorkerCore {
 }
 
 worker_ffi! {
+    /// Take dropped probe presses and mark whether main is posting a group.
+    /// # Safety
+    /// The main thread owns the live session.
+    #[cfg(all(exact_host_appkit, exact_native))]
+    unsafe fn exact_worker_take_dropped_presses(&s, posting: bool) -> u32 {
+        let mut meta = s.meta.0.lock().unwrap();
+        // Main posts the group synchronously. Exclude clicks that arrive while it waits.
+        meta.appkit.probe_through = if posting {
+            Sequence::MAX
+        } else {
+            meta.pending_shown.back().map_or(0, |&(sequence, _)| sequence)
+        };
+        std::mem::take(&mut meta.appkit.dropped_presses)
+    }
+
     /// Older frames must not replace newer native text or reset its undo history.
     /// # Safety
     /// The main thread owns the live session.
@@ -1195,63 +1232,6 @@ pub(super) fn install_inputs(
 }
 
 /// # Safety
-/// The session and shown target are live. The value is readable and queued is writable.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_native(
-    raw: *mut c_void,
-    target: *const Target,
-    identity: *const ShownIdentity,
-    kind: u32,
-    request: u64,
-    value: *const u8,
-    len: usize,
-    queued: *mut bool,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    *queued = false;
-    let (bound, _shown_rev) = {
-        let meta = s.meta.0.lock().unwrap();
-        (
-            meta.appkit.bound,
-            meta.appkit.visible.as_ref().map(|frame| frame.revision),
-        )
-    };
-    match exact_apple_session::captured_session::native_input(
-        *target, kind, request, value, len, bound,
-    ) {
-        #[cfg(exact_mac_selection)]
-        // A shared field editor can detach while a newer scene is being applied.
-        Ok(Event::Native {
-            target,
-            kind:
-                exact_scene::NativeEvent::SelectionChange | exact_scene::NativeEvent::RangeReplacement,
-            ..
-        }) if _shown_rev != Some(target.revision) => false,
-        Ok(input) => s.queue_input(*target, identity, input, queued),
-        Err(error) => {
-            s.error = error;
-            false
-        }
-    }
-}
-
-/// # Safety
-/// The caller holds the live session and shown target. queued is writable.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_submit(
-    raw: *mut c_void,
-    target: *const Target,
-    identity: *const ShownIdentity,
-    queued: *mut bool,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let target = *target;
-    s.queue_input(target, identity, Event::Submit { target }, queued)
-}
-
-/// # Safety
 /// The caller owns this live worker session on the main thread.
 #[cfg(exact_native)]
 #[no_mangle]
@@ -1291,6 +1271,58 @@ unsafe fn post_viewport(
 }
 
 worker_ffi! {
+    /// # Safety
+    /// The session and shown target are live. The value is readable and queued is writable.
+    #[cfg(exact_native)]
+    unsafe fn exact_worker_native(
+        &mut s,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        kind: u32,
+        request: u64,
+        value: *const u8,
+        len: usize,
+        queued: *mut bool,
+    ) -> bool {
+        *queued = false;
+        let (bound, _shown_rev) = {
+            let meta = s.meta.0.lock().unwrap();
+            (
+                meta.appkit.bound,
+                meta.appkit.visible.as_ref().map(|frame| frame.revision),
+            )
+        };
+        match exact_apple_session::captured_session::native_input(
+            *target, kind, request, value, len, bound,
+        ) {
+            #[cfg(exact_mac_selection)]
+            // A shared field editor can detach while a newer scene is being applied.
+            Ok(Event::Native {
+                target,
+                kind:
+                    exact_scene::NativeEvent::SelectionChange | exact_scene::NativeEvent::RangeReplacement,
+                ..
+            }) if _shown_rev != Some(target.revision) => false,
+            Ok(input) => s.queue_input(*target, identity, input, queued),
+            Err(error) => {
+                s.error = error;
+                false
+            }
+        }
+    }
+
+    /// # Safety
+    /// The caller holds the live session and shown target. queued is writable.
+    #[cfg(exact_native)]
+    unsafe fn exact_worker_submit(
+        &mut s,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        queued: *mut bool,
+    ) -> bool {
+        s.queue_input(*target, identity, Event::Submit { target: *target }, queued)
+    }
+
     /// # Safety
     /// The caller owns this live worker session on the main thread.
     #[cfg(exact_native)]

@@ -14,7 +14,7 @@ extension SessionView {
           field.markedTextRange == nil, textInputPermitsEdit(field)
         else { return }
         focused = true
-        edit.apply(to: field)
+        edit.normalized(singleLine: field is UITextField).apply(to: field)
       }
     }
     return focused

@@ -450,6 +450,55 @@ fn seeded_find_crosses_messages_and_wraps_in_both_directions() {
 }
 
 #[test]
+fn seeded_image_filter_intersects_search_and_replies_without_decoding() {
+    let mut rows = vec![serde_json::json!({"role":"assistant","content":"Tea"}); 96];
+    for (i, role, content) in [
+        (2, "user", ""),
+        (41, "assistant", "Coffee"),
+        (89, "assistant", "Tea"),
+    ] {
+        rows[i] = serde_json::json!({"role":role,"content":content,"images":["bm90IGFuIGltYWdl"]});
+    }
+    let mut app = open(&serde_json::json!({"messages":rows}).to_string());
+    let press = |app: &mut Display<History>, name| {
+        app.host.press(app.host.find(name).unwrap()).unwrap();
+        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.unanswered(), 0);
+    };
+    press(&mut app, "latest");
+    press(&mut app, "images");
+    assert_eq!(app.host.text("matches").as_deref(), Some("3 messages"));
+    assert_eq!(app.host.text("position").as_deref(), Some("3 of 96"));
+    assert!(app.host.find("view-image").is_some());
+    assert!(app.host.find("read").is_none());
+    visible(&app, 0);
+    press(&mut app, "toggle");
+    assert_eq!(app.host.text("position").as_deref(), Some("42 of 96"));
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let mut find = |app: &mut Display<History>, query: &str| {
+        let edit = draft.replace(0..draft.units(), query).unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    };
+    find(&mut app, "tea");
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 message"));
+    assert_eq!(app.host.text("position").as_deref(), Some("90 of 96"));
+    press(&mut app, "context");
+    assert_eq!(app.input_face().unwrap().0.area, face.area);
+    visible(&app, 89);
+    press(&mut app, "context");
+    visible(&app, 0);
+    find(&mut app, "water");
+    assert!(app.host.find("empty-search").is_some());
+    assert!(app.host.find("copy").is_none());
+    press(&mut app, "images");
+    find(&mut app, "");
+    assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
+    press(&mut app, "toggle");
+    assert!(app.host.find("read").is_some());
+}
+
+#[test]
 fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     let body = format!("{}\nMango 海 🥭", "x".repeat(120));
     let mut messages = vec![serde_json::json!({"role":"user","content":"Mango tea"}); 96];

@@ -3708,6 +3708,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [14, "Share the saved text with the initial field while comparing the original signature on disk (LLP 1197 D6)."],
   [16, "Open one selected name at the editor limit on the document worker without raising the text search limit (LLP 1197 D6)."],
   [48, "Keep the folder handle and Markdown names until a choice in a large folder (LLP 1197 D6)."],
   [7, "Verify the selected note handle before decoding a reopened path (LLP 1197 D6)."],
@@ -3858,6 +3859,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [30, "Check button bindings to the root arrow action and opt Files into individual keys on focused rows (LLP 1197 D1)."],
   [1, "Allow an empty list to clear a transient selection after the input assignment (LLP 1197 D2)."],
   [17, "Carry primary release modifiers through the displayed scale, cancellation and foreground checks (LLP 1197 D1)."],
   [15, "Admit one root listener for horizontal steps and let Player opt in (LLP 1197 D1)."],
@@ -3981,6 +3983,7 @@ grow = [
   [102, "Filter scaled stills inside the shared picture clip for Files and Chat without allocating another raster (LLP 1231 D9, LLP 1197 D1)."],
   [82, "Move a focused row one position in the shared display after checking the presented handle, list and adjacent gap (LLP 1197 D1, LLP 1215.004 D4)."],
   [28, "Check the grid cursor, shortcuts and pending requests between paired Windows movements in the shared display (LLP 1197 D1)."],
+  [9, "Leave a key with its focused button when the inherited root listener cannot safely group arrows (LLP 1197 D1)."],
   [16, "Hold the reading line through measurement and correct a keyed scroll once on the shared display (LLP 1197 D1)."],
   [207, "Paint a horizontal range and commit its captured or keyboard adjustment through the shared form edit path (LLP 1197 D1)."],
   [7, "Settle a beforeunload veto and explicit close on the shared display for Windows (LLP 1197 D1)."],

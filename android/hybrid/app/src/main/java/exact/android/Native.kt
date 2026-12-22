@@ -335,6 +335,10 @@ open class TextMeasurer(
             if (natural <= width) {
                 val fm = entry.metrics
                 singleLineMetrics(natural, fm.ascent, fm.descent, lineHeight, density, out)
+                if (TEXT_BOX && maxLines < 0) {
+                    out[1] = (-fm.ascent + lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)) / density
+                    out[2] = out[1]
+                }
                 return
             }
         }
@@ -365,7 +369,8 @@ open class TextMeasurer(
         content: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int, out: FloatArray,
     ) {
         val fm = paint.fontMetrics
-        val layout = layout(content, paint, widthPx, lineHeight, maxLines)
+        // JNI uses the sign bit of the line limit to request an alphabetic end edge.
+        val layout = layout(content, paint, widthPx, lineHeight, if (TEXT_BOX) maxLines and Int.MAX_VALUE else maxLines)
         var widest = 0f
         for (i in 0 until layout.lineCount) {
             val lw = layout.getLineWidth(i)
@@ -384,6 +389,11 @@ open class TextMeasurer(
             density,
             out,
         )
+        if (TEXT_BOX && maxLines < 0 && layout.lineCount > 0) {
+            val shift = lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)
+            out[1] = (layout.getLineBaseline(layout.lineCount - 1) + shift) / density
+            out[2] = clampBaseline((firstBaseline + shift) / density, out[1])
+        }
     }
 }
 

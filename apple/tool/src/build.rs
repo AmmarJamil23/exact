@@ -584,6 +584,7 @@ fn build_at(
         hooks.sdui = selection::sdui(&plan);
         own.config.file_picker = hooks.file_picker;
         own.config.file_cancel = hooks.file_cancel;
+        own.config.slider_text = hooks.slider_text;
         own.config.bound_path = plan
             .nodes
             .iter()

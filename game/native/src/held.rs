@@ -412,11 +412,9 @@ pub(crate) fn run_on_by<G: Game>(
         held.push((line, control));
     }
     resume(&mut world, held)?;
-    let consumes = options.start.consumes();
-    if let Some(make) = consumes {
-        let reader = world.reader();
-        let consumer = world.session.read(|_| make(Run::Held, reader.clone()))?;
-        world.consume(reader, consumer);
+    let setup = options.start.consumer_setup();
+    if let Some(attach) = setup {
+        attach(&mut world, Run::Held, None)?;
         world.serve()?;
     }
     if let Some((at, _)) = lines.next_if(|(at, _)| *at < start) {
@@ -491,7 +489,7 @@ pub(crate) fn run_on_by<G: Game>(
                 break;
             }
             // A consumer is served each tick, as a live loop serves it each turn.
-            let step = if consumes.is_some() { 1 } else { next - at };
+            let step = if setup.is_some() { 1 } else { next - at };
             world.session.advance(step)?;
             world.serve()?;
             if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {

@@ -244,9 +244,16 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
   state paused = true
   state source = "first"
   state level = 2
+  state rate = 1
   state muted = false
   state result = "waiting"
   action key(name: string):
+    if name == "r":
+      rate = 1.5
+    if name == "s":
+      rate = 0.1
+    if name == "f":
+      rate = 10
     if name == "v":
       level = 0.25
     if name == "m":
@@ -263,13 +270,19 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
     paused = true
   view:
     column keydown=key:
-      audio source paused=paused volume=level muted=muted ended=finish error=failed testId="track"
+      audio source paused=paused playbackRate=rate volume=level muted=muted ended=finish error=failed testId="track"
       text "Player"
 "#,
     )
     .unwrap();
     let links = Links {
-        native: Some(&const { NativeTables::DESKTOP_AUDIO.with_media_volume(true) }),
+        native: Some(
+            &const {
+                NativeTables::DESKTOP_AUDIO
+                    .with_media_volume(true)
+                    .with_media_rate(true)
+            },
+        ),
         ..exact_core_link::dynamic(StyleColumn::Neutral)
     };
     let mut engine: CoreEngine = CoreEngine::open_terminal(
@@ -286,7 +299,7 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
     .unwrap();
     engine.open("/").unwrap();
     let mut previous = None;
-    let mut update = |engine: &mut CoreEngine, volume: f64| {
+    let mut update = |engine: &mut CoreEngine, volume: f64, rate: f64| {
         let (rev, next) = engine
             .take_revision_with_display(previous.as_ref())
             .unwrap()
@@ -302,21 +315,26 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
         assert_eq!(next.audio.len(), 1);
         let track = next.audio.values().next().unwrap().clone();
         assert_eq!(next.audio_volume[&track.node], volume);
+        assert_eq!(next.audio_rate[&track.node], rate);
         previous = Some(next);
         track
     };
-    let first = update(&mut engine, 1.);
+    let first = update(&mut engine, 1., 1.);
     assert!(first.paused);
     assert_eq!(first.source, "first");
     assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
-    let playing = update(&mut engine, 1.);
+    let playing = update(&mut engine, 1., 1.);
     assert!(!playing.paused);
+    for (key, rate) in [("s", 0.25), ("f", 4.), ("r", 1.5)] {
+        assert!(engine.dispatch_terminal_key(None, None, key).unwrap());
+        assert_eq!(update(&mut engine, 1., rate), playing);
+    }
     for (key, level) in [("v", 0.25), ("m", 0.), ("m", 0.25)] {
         assert!(engine.dispatch_terminal_key(None, None, key).unwrap());
-        assert_eq!(update(&mut engine, level), playing);
+        assert_eq!(update(&mut engine, level, 1.5), playing);
     }
     assert!(engine.dispatch_terminal_key(None, None, "n").unwrap());
-    let next = update(&mut engine, 0.25);
+    let next = update(&mut engine, 0.25, 1.5);
     assert_eq!(next.source, "next");
     engine.audio_event(&playing, AudioEvent::Ended).unwrap();
     let mut retired = next.clone();
@@ -331,7 +349,7 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
         engine.slot_by_name("result").and_then(|v| v.as_str()),
         Some("ended")
     );
-    assert!(update(&mut engine, 0.25).paused);
+    assert!(update(&mut engine, 0.25, 1.5).paused);
     engine.audio_event(&next, AudioEvent::Error).unwrap();
     assert_eq!(
         engine.slot_by_name("result").and_then(|v| v.as_str()),

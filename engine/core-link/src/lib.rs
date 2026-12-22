@@ -27,7 +27,7 @@ pub use layout::layout_link;
 mod native;
 pub use native::{
     admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
-    app_clipboard_writer, check_android_commands, check_android_static_plan, clipboard_writer,
+    app_clipboard_writer, check_android_commands, check_android_source_plan, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
     emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
     uikit_filter_repair, uikit_paint_repair, AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,

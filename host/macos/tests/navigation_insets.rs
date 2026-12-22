@@ -11,6 +11,22 @@ static NAVIGATION: LazyLock<exact_plan::Plan> = LazyLock::new(|| {
 });
 
 #[test]
+fn macos_trim_selects_styled_measurement_and_ink_overflow() {
+    for trim in ["", r#" text-box="trim-end text alphabetic""#] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    text \"Daily goal\"{trim}\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("caption"), true);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("func alphabetic("), !trim.is_empty());
+        if !trim.is_empty() {
+            assert!(selected.typography && selected.styled_measure);
+        }
+    }
+}
+
+#[test]
 fn bitmap_cache_links_only_for_scroll_or_shadow_plans() {
     for (body, expected) in [
         (r#"text "Plain""#, false),
@@ -85,8 +101,10 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     assert!(selected.worker_engine);
     let (_, links) = emit_links(&selected);
     let base = &links[links.find("typealias MacTextBase =").unwrap()..];
+    let stub = &links[links.find("typealias MacTextBox =").unwrap()..];
     let source = [
         &vector_sources(true),
+        &stub[..stub.find("\n}").unwrap() + 2],
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/BitmapCache.swift"),
         cache,
@@ -104,8 +122,9 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn appkit_idle_layer_memory_and_pixel_parity() {
+fn macos_appkit_idle_layer_memory_and_pixel_parity() {
     run_appkit(&[
+        include_str!("../swift/TextBox.swift"),
         include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/Borders.swift"),

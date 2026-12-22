@@ -108,6 +108,46 @@ fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
 }
 
 #[test]
+fn slider_text_links_only_for_described_sliders_or_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    for description in ["", r#"aria-valuetext="Half""#] {
+        let app = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      input type="range" value=50 aria-label="Volume" {description}
+      box aria-valuetext="Other"
+"#
+        ))
+        .unwrap();
+        for reload in [false, true] {
+            let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+            let hooks = swift_link::select_opt_in_hosts(
+                &app,
+                dir.path(),
+                false,
+                reload,
+                false,
+                &mut Vec::new(),
+                &own,
+            )
+            .unwrap();
+            let expected = reload || !description.is_empty();
+            let mut swift = String::new();
+            hooks.emit(&mut swift);
+            assert!(swift.contains(&format!("linksSliderText() -> Bool {{ {expected} }}")));
+            own.config.slider_text = hooks.slider_text;
+            let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_slider_text")),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn file_picker_links_cancellation_only_for_file_listeners_or_reload() {
     let dir = tempfile::tempdir().unwrap();
     for listener in ["", "cancel=reset"] {

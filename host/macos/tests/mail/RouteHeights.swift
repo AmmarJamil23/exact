@@ -108,5 +108,37 @@ extension ExactMacAppDelegate {
     until("last return") { host.routeSheets.front === sheet && view("done") == nil }
     press("finish")
     until("close form") { host.routeSheets.front == nil && view("form") == nil }
+
+    let root = NSView(frame: window.contentView!.bounds)
+    window.contentView = root
+    host.frame = root.bounds.insetBy(dx: 40, dy: 60)
+    root.addSubview(host)
+    for fullSize in [false, true] {
+      if fullSize { window.styleMask.insert(.fullSizeContentView) }
+      window.layoutIfNeeded()
+      let frame = host.frame
+      press("show")
+      until("embedded form") { view("form")?.window?.sheetParent === window }
+      let page = view("form")!
+      let presented = page.window!
+      let body = presented.contentView!
+      body.additionalSafeAreaInsets = .init(top: 9, left: 13, bottom: 17, right: 0)
+      for (i, cover) in [false, true, false].enumerated() {
+        if i != 0 { press("cover") }
+        until("embedded fit \(cover) with full-size window \(fullSize)") {
+          guard let button = view("finish"), button.window === presented else { return false }
+          let expected = cover ? body.bounds : body.safeAreaRect
+          return host.session.map { exact_session_viewport_cover($0) } == cover
+            && body.bounds.height == (cover ? 288 : 314) && page.frame == expected
+            && button.convert(button.bounds, to: body).maxY == expected.maxY
+            && !host.routeSheets.probePending
+        }
+        precondition(window.styleMask.contains(.fullSizeContentView) == fullSize)
+        precondition(
+          host.frame == frame && page.window === presented && presented.sheetParent === window)
+      }
+      press("finish")
+      until("close embedded form") { host.routeSheets.front == nil && view("form") == nil }
+    }
   }
 }

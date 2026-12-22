@@ -565,7 +565,14 @@ messages in 1 MiB, with up to 16,384 UTF-16 units per message.
 Tool calls and separate reasoning fields are unsupported.
 
 A message can include an [images array](https://docs.ollama.com/capabilities/vision)
-of up to eight base64 strings. Choose **View image** or press Right
+of up to eight base64 strings. If the file contains attachments,
+choose **With images** to see just those messages. Leave search
+empty to include images without captions. Combine this filter
+with **Replies only** or type part of a caption. **Show in chat**
+opens the surrounding conversation. **Back to results** returns
+to the filtered message.
+
+Choose **View image** or press Right
 outside the search field. Use Left and Right to move between images.
 Escape returns to the text. Open still PNG, JPEG or WebP images up to
 4 megapixels. The reader never follows a path or URL from the file.
@@ -1033,7 +1040,14 @@ sets the anchor to the active row.
 Use Ctrl+Shift with Up, Down, Home or End to add rows from the
 keyboard. Shift alone starts a range from the anchor and drops
 any other rows. Removing the active row makes the first remaining
-row active. Toggling individual rows requires a pointer.
+row active. Check marks identify the selected rows when you
+choose several entries.
+
+To pick separate entries with the keyboard, select the first with
+Up or Down. Hold Ctrl and use Up or Down to move the outline to
+another row. Press Ctrl+Space to add that row. Press it again to
+remove the row. Copy names follows the selection, so you can move
+the outline to inspect another row before copying.
 
 Outside the filter, Ctrl+A selects all
 matching rows on the current page, up to 128. Check the count and
@@ -1093,6 +1107,15 @@ operate on the same collection. Consume each step with `preventDefault()`.
 Changing focus cancels the second step. A fast reply to the first
 step waits until the display checks the next queued message.
 Modifiers and auto-repeat keep individual dispatch.
+
+With `ROOT_ARROWS`, set `Sources::BUTTON_KEYS` to bind the same
+action on buttons inside the root. In [Files](../../apps/files/app.contract)
+the root binds `keydown=navigate(-1)` and each row button binds
+`keydown=navigate(i)`. In `navigate(rowIndex: number, key: string,
+event: KeyboardEvent)`, a negative index means the key reached
+the root. Tab moves focus without requiring a second cursor in
+application state. A button listener gets one key at a time.
+Use this option only for the ordinary root arrow policy.
 
 For a grid, enable `paired-arrows` and set `Sources::ROOT_GRID` to
 the id or test id of its permanent focus target. [Sheet](../../apps/sheet/app.contract)

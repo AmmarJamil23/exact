@@ -1,12 +1,12 @@
-use exact_core_plan::vocab::{NodeType, PropId};
-use exact_core_plan::BindingKey;
+use exact_core_plan::vocab::{NodeType, PropId, StyleId};
+use exact_core_plan::{native_tables, BindingKey};
 use std::{env, fs, process};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-field-sizing --has-page --has-bundle-version"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-text-box --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-field-sizing --has-page --has-bundle-version"
         );
         process::exit(2);
     }
@@ -14,6 +14,7 @@ fn main() {
     {
         let plan = read_plan(args.last().unwrap());
         let mut answers = Vec::new();
+        let bindings = &plan.bindings;
         for query in &args[1..args.len() - 1] {
             let flag = match query.as_str() {
                 "--has-image-events" => exact_core_link::plan_uses_image_events(&plan),
@@ -26,7 +27,7 @@ fn main() {
                 "--has-video-controls" => exact_core_link::plan_uses_video_controls(&plan),
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
                 "--has-gradients" => exact_core_link::plan_uses_gradient(&plan),
-                "--has-scroll-snap" => exact_core_plan::native_tables::uses_scroll_snap(&plan),
+                "--has-scroll-snap" => native_tables::uses_scroll_snap(&plan),
                 "--has-list-placement" => exact_core_plan::lists::places(&plan),
                 "--has-layout-motion" => exact_core_plan::presentation::uses_layout_motion(&plan),
                 "--has-list-reveals" => exact_core_link::plan_uses_element_scroll(&plan),
@@ -40,6 +41,7 @@ fn main() {
                 "--has-vectors" => exact_core_link::plan_uses_vectors(&plan),
                 "--has-fonts" => exact_core_link::plan_uses_custom_fonts(&plan),
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
+                "--has-text-box" => bindings.iter().any(|b| b.is_style(StyleId::TextBoxTrim)),
                 "--material-sp" => {
                     answers.push(material_sp(&plan));
                     continue;
@@ -48,14 +50,12 @@ fn main() {
                 "--has-accent-color" => exact_core_link::plan_uses_accent_color(&plan),
                 "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),
-                "--has-invokers" => exact_core_plan::native_tables::uses_invokers(&plan),
+                "--has-invokers" => native_tables::uses_invokers(&plan),
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
-                "--has-popovers" => plan.bindings.iter().any(|b| b.is_prop(PropId::Popover)),
+                "--has-popovers" => bindings.iter().any(|b| b.is_prop(PropId::Popover)),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
-                "--has-markdown" => {
-                    exact_core_plan::native_tables::node_has(&plan, NodeType::Text, PropId::Markup)
-                }
+                "--has-markdown" => native_tables::node_has(&plan, NodeType::Text, PropId::Markup),
                 "--has-routes" => plan.router.is_some(),
                 "--has-bundle-version" => exact_core_plan::host_facts::reads_bundle_version(&plan),
                 "--has-page" => exact_core_plan::host_facts::reads_window_visibility(&plan),

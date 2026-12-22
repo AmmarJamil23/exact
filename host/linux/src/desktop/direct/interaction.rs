@@ -640,18 +640,14 @@ impl Model {
             }
             return;
         }
-        if let Some(e) = self.editor.as_mut() {
-            if e.mark.is_some() {
-                if matches!(k.symbol, 0xff0d | 0xff8d) {
+        if let Some(e) = self.editor.as_mut().filter(|e| e.mark.is_some()) {
+            if matches!(k.symbol, 0xff0d | 0xff8d) {
+                return;
+            }
+            if k.text.is_some() || matches!(k.symbol, 0xff08 | 0xffff | 0xff50..=0xff57 | 0xff1b) {
+                self.dirty |= e.cancel_mark();
+                if k.symbol == 0xff1b {
                     return;
-                }
-                if k.text.is_some()
-                    || matches!(k.symbol, 0xff08 | 0xffff | 0xff50..=0xff57 | 0xff1b)
-                {
-                    self.dirty |= e.cancel_mark();
-                    if k.symbol == 0xff1b {
-                        return;
-                    }
                 }
             }
         }
