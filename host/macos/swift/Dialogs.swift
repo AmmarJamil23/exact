@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 
 /// Serialize presentations on each window outside CATransaction. A child sheet
 /// can present its own dialog while its parent waits for it to close (LLP 1252).
@@ -64,6 +63,20 @@ struct MacDialogSpec {
   let title, detents, message: String
   let size: NSSize
   let actions: [MacDialogActionSpec]
+
+  func makeAlert() -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = title.isEmpty ? "Alert" : title
+    alert.informativeText = message
+    alert.alertStyle = .informational
+    for action in actions {
+      let button = alert.addButton(withTitle: action.title)
+      button.isEnabled = action.enabled
+      button.hasDestructiveAction = action.destructive
+    }
+    if actions.isEmpty { alert.addButton(withTitle: "OK") }
+    return alert
+  }
 }
 
 final class MacAlertPresentation {
@@ -336,10 +349,8 @@ final class MacDialogHost {
     if presentation.actions.indices.contains(index), let host {
       let action = presentation.actions[index]
       _ = host.performAccessiblePress(action.node) {
-        guard action.enabled, self.ownsAlert(presentation), let snapshot = host.snapshot else {
-          return false
-        }
-        return snapshotDialogSpec(snapshot, id)?.actions.contains(action) == true
+        action.enabled && self.ownsAlert(presentation)
+          && host.snapshot.flatMap { snapshotDialogSpec($0, id) }?.actions.contains(action) == true
       }
     }
     // AppKit already closed the sheet even if its action became unavailable.
@@ -347,9 +358,8 @@ final class MacDialogHost {
   }
 
   func showDialog(_ dialogId: UInt32, invoker: UInt32?, explicit: Bool = false) {
-    guard let host, !host.retired, let snapshot = host.snapshot,
+    guard let host, !host.retired, !isOpenDialog(dialogId), let snapshot = host.snapshot,
       let spec = snapshotDialogSpec(snapshot, dialogId),
-      !isExternallyHostedDialog(dialogId), openAlerts[dialogId] == nil,
       let dTarget = snapshot.dialogTarget(dialogId)
     else { return }
 
@@ -363,17 +373,7 @@ final class MacDialogHost {
       present(opening)
       // Background probes keep the logical alert open without a modal window.
       guard !background, let window = presenter else { return }
-      let alert = NSAlert()
-      (alert.messageText, alert.informativeText) = (
-        spec.title.isEmpty ? "Alert" : spec.title, spec.message
-      )
-      alert.alertStyle = spec.actions.contains(where: \.destructive) ? .critical : .informational
-      for act in spec.actions {
-        let btn = alert.addButton(withTitle: act.title)
-        btn.isEnabled = act.enabled
-        if act.destructive { btn.hasDestructiveAction = true }
-      }
-      if spec.actions.isEmpty { alert.addButton(withTitle: "OK") }
+      let alert = spec.makeAlert()
       presentation.window = alert.window
       transitions.enqueue(on: window) { [weak self, weak window] done in
         guard let self, let window, self.ownsAlert(presentation) else { return done() }
