@@ -367,7 +367,7 @@ final class MacDialogHost {
       (alert.messageText, alert.informativeText) = (
         spec.title.isEmpty ? "Alert" : spec.title, spec.message
       )
-      alert.alertStyle = spec.actions.contains(where: \.destructive) ? .critical : .informational
+      alert.alertStyle = .informational
       for act in spec.actions {
         let btn = alert.addButton(withTitle: act.title)
         btn.isEnabled = act.enabled
